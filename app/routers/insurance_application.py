@@ -18,7 +18,7 @@ from app.schemas.insurance_application import (
     InsuranceApplicationReview,
 )
 
-from app.core.dependency import get_current_user, get_current_admin
+from app.core.dependency import get_current_user, get_current_admin_or_super_admin
 
 router = APIRouter(prefix="/applications", tags=["Insurance Applications"])
 
@@ -131,13 +131,13 @@ def get_my_applications(
     return [format_application(application) for application in applications]
 
 
-# 3. Admin views all applications
+# 3. Admin views all applications (DONE)
 @router.get("/")
 def get_all_applications(
     page: int = Query(1, ge=1), 
     limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_admin_or_super_admin),
 ):
     query = db.query(InsuranceApplication)
 
@@ -216,13 +216,13 @@ def get_application(
     return format_application(application)
 
 
-# for the admin approval and rejection of application....
+# for the admin approval and rejection of application....(DONE)
 @router.patch("/{application_id}/review")
 def review_application(
     application_id: UUID,
     data: InsuranceApplicationReview,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_admin_or_super_admin),
 ):
     application = (
         db.query(InsuranceApplication)

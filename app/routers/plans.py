@@ -3,22 +3,23 @@ from sqlalchemy.orm import Session, joinedload
 from uuid import UUID
 
 from app.database.connection import get_db
-from app.core.dependency import get_current_admin
 from app.models.user import User
 from app.models.plan import Plan
 from app.schemas.plan import PlanCreate
 from app.models.plan_benefit import PlanBenefit
 from app.models.plan_condition import PlanCondition
 from app.models.plan_pricing_rule import PlanPricingRule
+from app.core.dependency import get_current_admin_or_super_admin
 
 router = APIRouter(prefix="/admin/plans", tags=["Plans"])
 
 
+#Admin route for creating the plans...(DONE)
 @router.post("/", status_code=status.HTTP_201_CREATED)
 def create_plan(
     data: PlanCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_admin_or_super_admin),
 ):
     existing_plan = db.query(Plan).filter(Plan.name == data.name).first()
 
@@ -98,9 +99,9 @@ def create_plan(
         raise
 
 
-# Admin: Get ALL created plans
+# Admin: Get ALL created plans (DONE)
 @router.get("/")
-def get_plans(db: Session = Depends(get_db), admin: User = Depends(get_current_admin)):
+def get_plans(db: Session = Depends(get_db), admin: User = Depends(get_current_admin_or_super_admin)):
     plans = (
         db.query(Plan)
         .options(
@@ -110,7 +111,6 @@ def get_plans(db: Session = Depends(get_db), admin: User = Depends(get_current_a
         )
         .all()
     )
-
     return plans
 
 # Customer: Get available plans
@@ -130,15 +130,15 @@ def get_available_plans(db: Session = Depends(get_db)):
     return plans
 
 
-# Admin: Activate or deactivate a plan
+# Admin: Activate or deactivate a plan    (DONE)
 @router.patch("/{plan_id}/status")
 def update_plan_status(
     plan_id: UUID,
     is_active: bool = Body(..., embed=True),
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_admin_or_super_admin),
 ):
-    plan = db.query(Plan).filter(Plan.id == plan_id).first()
+    plan = db.query(Plan).options(joinedload(Plan.pricing_rules),joinedload(Plan.benefits),joinedload(Plan.conditions)).filter(Plan.id == plan_id).first()
 
     if not plan:
         raise HTTPException(
@@ -162,13 +162,12 @@ def update_plan_status(
         "plan": plan,
     }
 
-# Route for the specific plan 
-# Admin: Get a specific plan with all its details
+# Admin: Get a specific plan with all its details (DONE)
 @router.get("/{plan_id}")
 def get_plan_by_id(
     plan_id: UUID,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(get_current_admin_or_super_admin)
 ):
     plan = (
         db.query(Plan)
@@ -195,7 +194,7 @@ def update_plan(
     plan_id: UUID,
     data: PlanCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin)
+    admin: User = Depends(get_current_admin_or_super_admin)
 ):
     plan = db.query(Plan).filter(
         Plan.id == plan_id

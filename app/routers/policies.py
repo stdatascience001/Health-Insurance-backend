@@ -6,14 +6,14 @@ from sqlalchemy.orm import Session
 from app.database.connection import get_db
 from app.models.policy import Policy
 from app.models.user import User
-from app.core.dependency import get_current_user, get_current_admin
+from app.core.dependency import get_current_user, get_current_admin_or_super_admin
 from app.models.policy_cancellation import PolicyCancellationRequest
 from app.schemas.policy_cancellation import (
     PolicyCancellationCreate,
     PolicyCancellationResponse,
     PolicyCancellationReview
 )
-
+from app.models.super_admin import SuperAdmin
 router = APIRouter(prefix="/policies", tags=["Policies"])
 
 
@@ -71,10 +71,10 @@ def get_my_policies(
     return [format_policy(policy) for policy in policies]
 
 
-# Admin: View all policies
+# Admin: View all policies (DONE)
 @router.get("/")
 def get_all_policies(
-    db: Session = Depends(get_db), admin: User = Depends(get_current_admin)
+    db: Session = Depends(get_db), admin: User = Depends(get_current_admin_or_super_admin)
 ):
     policies = db.query(Policy).order_by(Policy.created_at.desc()).all()
 
@@ -87,14 +87,14 @@ def get_all_policies(
         for policy in policies
     ]
 
-# Admin: View all policy cancellation requests
+# Admin: View all policy cancellation requests  (DONE)
 @router.get("/cancellation-requests")
 def get_all_cancellation_requests(
     status: str = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(10, ge=1, le=100),
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: User = Depends(get_current_admin_or_super_admin),
 ):
     query = db.query(PolicyCancellationRequest)
 
@@ -221,13 +221,13 @@ def create_cancellation_request(
 
     return format_cancellation_request(cancellation_request)
 
-# Admin: Approve or reject a policy cancellation request
+# Admin: Approve or reject a policy cancellation request (DONE)
 @router.patch("/cancellation-requests/{request_id}/review")
 def review_cancellation_request(
     request_id: PyUUID,
     review_data: PolicyCancellationReview,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: SuperAdmin = Depends(get_current_admin_or_super_admin),
 ):
     cancellation_request = (
         db.query(PolicyCancellationRequest)
@@ -272,7 +272,7 @@ def review_cancellation_request(
     cancellation_request.admin_remarks = review_data.admin_remarks
     cancellation_request.reviewed_at = datetime.now(timezone.utc)
     cancellation_request.reviewed_by = admin.id
-
+    cancellation_request.reviewed_by_role = "super_admin"
     try:
         db.commit()
         db.refresh(cancellation_request)

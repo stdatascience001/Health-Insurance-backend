@@ -25,7 +25,8 @@ router = APIRouter(prefix="/admin", tags=["Admin"])
 
 @router.get("/dashboard")
 def get_admin_dashboard(
-    db: Session = Depends(get_db), admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin)
+    db: Session = Depends(get_db),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
 ):
     total_users = db.query(func.count(User.id)).scalar() or 0
 
@@ -51,7 +52,8 @@ def get_admin_dashboard(
 # Only fetch the customer whose value is deleted is False
 @router.get("/customers")
 def get_all_customers(
-    db: Session = Depends(get_db), admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin)
+    db: Session = Depends(get_db),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
 ):
     customers = db.query(Customer).filter(Customer.is_deleted == False).all()
 
@@ -119,7 +121,10 @@ def update_customer(
 ):
     customer = (
         db.query(Customer)
-        .filter(Customer.id == customer_id, Customer.is_deleted == False)
+        .filter(
+            Customer.id == customer_id,
+            Customer.is_deleted == False,
+        )
         .first()
     )
 
@@ -129,33 +134,37 @@ def update_customer(
     update_data = data.model_dump(exclude_unset=True)
 
     if "email" in update_data:
-        new_email = str(update_data["email"]).strip().lower()
+        new_email = str(update_data.pop("email")).strip().lower()
 
-        existing_user = (
-            db.query(User)
-            .filter(User.email == new_email, User.id != customer.user_id)
+        existing_customer = (
+            db.query(Customer)
+            .filter(
+                Customer.email == new_email,
+                Customer.id != customer_id,
+                Customer.is_deleted == False,
+            )
             .first()
         )
 
-        if existing_user:
+        if existing_customer:
             raise HTTPException(status_code=409, detail="Email is already registered.")
 
         customer.email = new_email
 
-        user = db.query(User).filter(User.id == customer.user_id).first()
-
-        if user:
-            user.email = new_email
-
-        update_data.pop("email")
-
     for field, value in update_data.items():
         setattr(customer, field, value)
 
-    db.commit()
-    db.refresh(customer)
+    try:
+        db.commit()
+        db.refresh(customer)
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to update customer.")
 
-    return {"message": "Customer updated successfully.", "customer": customer}
+    return {
+        "message": "Customer updated successfully.",
+        "customer": customer,
+    }
 
 
 # Create a new insurance plan

@@ -5,17 +5,10 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator, field_validator
 from uuid import UUID
 
-
-
 class InsuranceApplicationCreate(BaseModel):
     plan_id: UUID
     coverage_amount: Decimal = Field(gt=0)
-    premium_frequency: Literal[
-        "monthly",
-        "quarterly",
-        "half_yearly",
-        "yearly"
-    ]
+    premium_frequency: Literal["monthly","annual"]
 
     date_of_birth: date
     gender: str = Field(min_length=1, max_length=20)

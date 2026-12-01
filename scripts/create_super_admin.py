@@ -10,9 +10,13 @@ db = SessionLocal()
 
 try:
     email = input("Enter Super Admin email: ").strip().lower()
+    full_name = input("Enter Super Admin full name: ").strip()
 
     if not email:
         raise ValueError("Email is required.")
+
+    if not full_name:
+        raise ValueError("Full name is required.")
 
     existing_admin = db.query(SuperAdmin).filter(
         SuperAdmin.email == email
@@ -31,7 +35,7 @@ try:
         raise ValueError("Password must contain at least 12 characters.")
 
     super_admin = SuperAdmin(
-        full_name="Super Admin",
+        full_name=full_name,
         email=email,
         password_hash=hash_password(password),
         role="super_admin",

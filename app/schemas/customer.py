@@ -23,5 +23,6 @@ class CustomerResponse(BaseModel):
 
 
 class CustomerUpdate(BaseModel):
-    full_name: Optional[str] = None
-    phone: Optional[str] = None
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=150)
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = Field(default=None, max_length=20)

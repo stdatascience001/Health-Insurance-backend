@@ -31,8 +31,8 @@ class PolicyCancellationRequest(Base):
     requested_at = Column(DateTime(timezone=True), server_default=func.now())
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
 
-    reviewed_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    reviewed_by = Column(UUID(as_uuid=True), nullable=True)
+    reviewed_by_role = Column(String(30), nullable=True)
 
     policy = relationship("Policy")
     customer = relationship("Customer")
-    reviewer = relationship("User")

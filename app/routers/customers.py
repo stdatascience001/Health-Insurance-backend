@@ -10,7 +10,6 @@ from app.core.dependency import get_current_admin
 
 router = APIRouter(prefix="/customers", tags=["Customers"])
 
-
 @router.post("/", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
 def create_customer(
     customer_data: CustomerCreate,
