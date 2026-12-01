@@ -1,11 +1,13 @@
+from typing import Union
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from fastapi import APIRouter, Depends, HTTPException, status
 from uuid import UUID
 
 from app.database.connection import get_db
-from app.core.dependency import get_current_admin
+from app.core.dependency import get_current_admin_or_super_admin
 from app.models.user import User
+from app.models.super_admin import SuperAdmin
 from app.models.customer import Customer
 from app.models.insurance_application import InsuranceApplication
 from app.models.policy import Policy
@@ -23,7 +25,7 @@ router = APIRouter(prefix="/admin", tags=["Admin"])
 
 @router.get("/dashboard")
 def get_admin_dashboard(
-    db: Session = Depends(get_db), admin: User = Depends(get_current_admin)
+    db: Session = Depends(get_db), admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin)
 ):
     total_users = db.query(func.count(User.id)).scalar() or 0
 
@@ -49,7 +51,7 @@ def get_admin_dashboard(
 # Only fetch the customer whose value is deleted is False
 @router.get("/customers")
 def get_all_customers(
-    db: Session = Depends(get_db), admin: User = Depends(get_current_admin)
+    db: Session = Depends(get_db), admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin)
 ):
     customers = db.query(Customer).filter(Customer.is_deleted == False).all()
 
@@ -61,7 +63,7 @@ def get_all_customers(
 def delete_customer(
     customer_id: UUID,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
 ):
     customer = (
         db.query(Customer)
@@ -93,7 +95,7 @@ def delete_customer(
 def get_customer_by_id(
     customer_id: UUID,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
 ):
     customer = (
         db.query(Customer)
@@ -113,7 +115,7 @@ def update_customer(
     customer_id: UUID,
     data: CustomerUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
 ):
     customer = (
         db.query(Customer)
@@ -161,7 +163,7 @@ def update_customer(
 def create_plan(
     data: PlanCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(get_current_admin),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
 ):
     try:
         # Create the main plan

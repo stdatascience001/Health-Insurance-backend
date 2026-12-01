@@ -41,4 +41,22 @@ def create_access_token(user_id: str, role: str) -> str:
     )
     payload = {"sub": str(user_id), "role": role, "exp": expire}
     return jwt.encode(payload, settings.SECRET_KEY,algorithm=settings.ALGORITHM)
+
+
+def create_mfa_challenge_token(super_admin_id: str, challenge_id: str) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    payload = {
+        "sub": str(super_admin_id),
+        "role": "super_admin",
+        "purpose": "super_admin_mfa",
+        "jti": str(challenge_id),
+        "exp": expire,
+    }
+
+    return jwt.encode(
+        payload,
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
     

@@ -1,20 +1,30 @@
-import hmac
-
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
-from fastapi.responses import RedirectResponse
+# import hmac
+import uuid
+from typing import Union
+from datetime import datetime, timedelta, timezone
+from fastapi import APIRouter, Depends, HTTPException, status
+# from fastapi.responses import RedirectResponse
 
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
-from app.core.config import settings
-from app.core.microsoft_auth import (
-    get_microsoft_login_url,
-    get_microsoft_user_token,
-    get_microsoft_user_profile,
-    generate_oauth_state,
-    verify_oauth_state,
-)
+# from app.core.config import settings
+# from app.core.microsoft_auth import (
+#     get_microsoft_login_url,
+#     get_microsoft_user_token,
+#     get_microsoft_user_profile,
+#     generate_oauth_state,
+#     verify_oauth_state,
+# )
+from app.core.totp import generate_totp_qr_code, generate_totp_secret, verify_totp_code
 from app.models.super_admin import SuperAdmin
+from app.schemas.super_admin_auth import (
+    SuperAdminMFASetupVerifyRequest,
+    SuperAdminLoginChallengeResponse,
+    SuperAdminLoginRequest,
+    SuperAdminLoginResponse,
+    SuperAdminMFAVerifyRequest,
+)
 
 from app.database.connection import get_db
 from app.models.user import User
@@ -24,13 +34,19 @@ from app.schemas.customer import CustomerUpdate
 from app.core.security import hash_password
 from app.schemas.auth import LoginRequest, LoginResponse
 from app.core.security import verify_password, create_access_token
-from app.core.dependency import get_current_user, get_current_admin
+from app.core.dependency import (
+    get_current_user,
+    get_current_account,
+    get_current_admin,
+    get_super_admin_mfa_challenge,
+)
+
+from app.models.super_admin_login_challenge import SuperAdminLoginChallenge
+from app.core.security import create_mfa_challenge_token
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 # 1. Register Endpoint-----------------
-
-
 @router.post(
     "/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED
 )
@@ -80,9 +96,73 @@ def register_user(data: RegisterRequest, db: Session = Depends(get_db)):
 
 
 # 2. Login Endpoint --------------------
-@router.post("/login", response_model=LoginResponse)
+
+# Unified Login Endpoint: Customer, Admin, and Super Admin
+@router.post(
+    "/login",
+    response_model=Union[SuperAdminLoginChallengeResponse, LoginResponse],
+)
 def login_user(data: LoginRequest, db: Session = Depends(get_db)):
     email = str(data.email).strip().lower()
+
+    # 1. Check whether the email belongs to a Super Admin
+    super_admin = (
+        db.query(SuperAdmin)
+        .filter(SuperAdmin.email == email)
+        .first()
+    )
+
+    if super_admin:
+        if not super_admin.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This Super Admin account is inactive.",
+            )
+
+        if not verify_password(data.password, super_admin.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password.",
+            )
+
+        # 2. Create the MFA challenge
+        challenge_id = uuid.uuid4()
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+        challenge = SuperAdminLoginChallenge(
+            id=challenge_id,
+            super_admin_id=super_admin.id,
+            expires_at=expires_at,
+        )
+
+        try:
+            db.add(challenge)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Unable to create MFA login challenge.",
+            )
+
+        # 3. Generate the temporary challenge token
+        challenge_token = create_mfa_challenge_token(
+            super_admin_id=str(super_admin.id),
+            challenge_id=str(challenge_id),
+        )
+
+        return SuperAdminLoginChallengeResponse(
+            message=(
+                "Authenticator setup is required."
+                if not super_admin.is_totp_enabled
+                else "Password verified. Enter your Authenticator code."
+            ),
+            challenge_token=challenge_token,
+            available_methods=["authenticator"],
+            setup_required=not super_admin.is_totp_enabled,
+        )
+
+    # 4. If not a Super Admin, check Customer/Admin credentials
     user = db.query(User).filter(User.email == email).first()
 
     if (
@@ -96,50 +176,65 @@ def login_user(data: LoginRequest, db: Session = Depends(get_db)):
             detail="Invalid email or password.",
         )
 
-    access_token = create_access_token(user_id=user.id, role=user.role)
-    return LoginResponse(access_token=access_token)
+    # 5. Generate the normal access token
+    access_token = create_access_token(
+        user_id=user.id,
+        role=user.role,
+    )
 
+    return LoginResponse(access_token=access_token)
 
 # For the current logged in user...
 @router.get("/me")
-def get_my_account(current_user: User = Depends(get_current_user)):
+def get_my_account(
+    current_account: Union[User, SuperAdmin] = Depends(get_current_account),
+):
+    if isinstance(current_account, SuperAdmin):
+        return {
+            "id": str(current_account.id),
+            "email": current_account.email,
+            "role": current_account.role,
+            "customer": None,
+        }
+
     customer_info = None
-    if current_user.customer and not current_user.customer.is_deleted:
+    if current_account.customer and not current_account.customer.is_deleted:
         customer_info = {
-            "id": str(current_user.customer.id),
-            "full_name": current_user.customer.full_name,
-            "email": current_user.customer.email,
-            "phone": current_user.customer.phone,
+            "id": str(current_account.customer.id),
+            "full_name": current_account.customer.full_name,
+            "email": current_account.customer.email,
+            "phone": current_account.customer.phone,
             "created_at": (
-                current_user.customer.created_at.isoformat()
-                if current_user.customer.created_at
+                current_account.customer.created_at.isoformat()
+                if current_account.customer.created_at
                 else None
             ),
         }
     return {
-        "id": str(current_user.id),
-        "email": current_user.email,
-        "role": current_user.role,
+        "id": str(current_account.id),
+        "email": current_account.email,
+        "role": current_account.role,
         "customer": customer_info,
     }
 
+
 # Microsoft Login Endpoint...
-@router.get("/microsoft/login")
-def microsoft_login(response: Response):
+# @router.get("/microsoft/login")
+# def microsoft_login(response: Response):
 
-    state = generate_oauth_state()
-    login_url = get_microsoft_login_url(state)
+#     state = generate_oauth_state()
+#     login_url = get_microsoft_login_url(state)
 
-    response = RedirectResponse(url=login_url)
-    response.set_cookie(
-        key="microsoft_oauth_state",
-        value=state,
-        httponly=True,
-        secure=False,  # Set True in production with HTTPS
-        samesite="lax",
-        max_age=600,
-    )
-    return {"authorization_url": login_url}
+#     response = RedirectResponse(url=login_url)
+#     response.set_cookie(
+#         key="microsoft_oauth_state",
+#         value=state,
+#         httponly=True,
+#         secure=False,  # Set True in production with HTTPS
+#         samesite="lax",
+#         max_age=600,
+#     )
+#     return {"authorization_url": login_url}
 
 
 # Update profile for logged in user (customer self-service)
@@ -191,160 +286,377 @@ def admin_test(admin: User = Depends(get_current_admin)):
 
 
 # For the admin through microsoft login
-@router.get("/microsoft/callback", response_model=LoginResponse)
-def microsoft_callback(
-    request: Request,
-    response: Response,
-    code: str | None = None,
-    state: str | None = None,
-    error: str | None = None,
+# @router.get("/microsoft/callback", response_model=LoginResponse)
+# def microsoft_callback(
+#     request: Request,
+#     response: Response,
+#     code: str | None = None,
+#     state: str | None = None,
+#     error: str | None = None,
+#     db: Session = Depends(get_db),
+# ):
+#     # 1. Validate OAuth state
+#     stored_state = request.cookies.get("microsoft_oauth_state")
+
+#     if (
+#         not state
+#         or not stored_state
+#         or not hmac.compare_digest(state, stored_state)
+#         or not verify_oauth_state(state)
+#     ):
+#         raise HTTPException(
+#             status_code=status.HTTP_400_BAD_REQUEST,
+#             detail="Invalid or expired Microsoft authentication state.",
+#         )
+
+#     # Clear OAuth state cookie after successful validation
+#     response.delete_cookie(
+#         key="microsoft_oauth_state",
+#         httponly=True,
+#         secure=False,
+#         samesite="lax",
+#     )
+
+#     if error:
+#         raise HTTPException(
+#             status_code=status.HTTP_401_UNAUTHORIZED,
+#             detail="Microsoft authentication was unsuccessful.",
+#         )
+
+#     if not code:
+#         raise HTTPException(
+#             status_code=status.HTTP_400_BAD_REQUEST,
+#             detail="Authorization code is missing.",
+#         )
+
+#     # 2. Exchange authorization code for Microsoft tokens
+#     try:
+#         token_result = get_microsoft_user_token(code)
+#     except ValueError:
+#         raise HTTPException(
+#             status_code=status.HTTP_401_UNAUTHORIZED,
+#             detail="Microsoft authentication failed.",
+#         )
+
+#     access_token = token_result.get("access_token")
+
+#     if not access_token:
+#         raise HTTPException(
+#             status_code=status.HTTP_401_UNAUTHORIZED,
+#             detail="Unable to retrieve Microsoft access token.",
+#         )
+
+#     # 3. Retrieve Microsoft profile through Graph API
+#     try:
+#         microsoft_profile = get_microsoft_user_profile(access_token)
+#     except ValueError:
+#         raise HTTPException(
+#             status_code=status.HTTP_401_UNAUTHORIZED,
+#             detail="Unable to retrieve Microsoft profile.",
+#         )
+
+#     microsoft_user_id = microsoft_profile.get("id")
+
+#     microsoft_email = microsoft_profile.get("mail") or microsoft_profile.get(
+#         "userPrincipalName"
+#     )
+
+#     full_name = microsoft_profile.get("displayName")
+
+#     if not microsoft_user_id or not microsoft_email:
+#         raise HTTPException(
+#             status_code=status.HTTP_401_UNAUTHORIZED,
+#             detail="Incomplete Microsoft profile information.",
+#         )
+
+#     microsoft_email = microsoft_email.strip().lower()
+
+#     # 4. Check whether this Microsoft account already exists
+#     super_admin = (
+#         db.query(SuperAdmin)
+#         .filter(SuperAdmin.microsoft_user_id == microsoft_user_id)
+#         .first()
+#     )
+
+#     if super_admin:
+#         # Check whether the Super Admin account is active
+#         if not super_admin.is_active:
+#             raise HTTPException(
+#                 status_code=status.HTTP_403_FORBIDDEN,
+#                 detail="This Super Admin account is inactive.",
+#             )
+#         if super_admin.email.strip().lower() != microsoft_email:
+#             raise HTTPException(
+#                 status_code=status.HTTP_403_FORBIDDEN,
+#                 detail="Microsoft account information does not match.",
+#             )
+#     else:
+#         # 5. Bootstrap the first Super Admin
+#         existing_super_admin = db.query(SuperAdmin).first()
+
+#         authorized_email = settings.MICROSOFT_ADMIN_EMAIL.strip().lower()
+
+#         if existing_super_admin:
+#             raise HTTPException(
+#                 status_code=status.HTTP_403_FORBIDDEN,
+#                 detail="This Microsoft account is not registered as a Super Admin.",
+#             )
+
+#         if microsoft_email != authorized_email:
+#             raise HTTPException(
+#                 status_code=status.HTTP_403_FORBIDDEN,
+#                 detail="This Microsoft account is not authorized as a Super Admin.",
+#             )
+
+#         super_admin = SuperAdmin(
+#             full_name=full_name or microsoft_email,
+#             email=microsoft_email,
+#             microsoft_user_id=microsoft_user_id,
+#             role="super_admin",
+#             is_active=True,
+#         )
+
+#         db.add(super_admin)
+
+#         try:
+#             db.commit()
+#             db.refresh(super_admin)
+
+#         except IntegrityError:
+#             db.rollback()
+#             raise HTTPException(
+#                 status_code=status.HTTP_409_CONFLICT,
+#                 detail="Super Admin account already exists.",
+#             )
+
+#         except Exception:
+#             db.rollback()
+#             raise HTTPException(
+#                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+#                 detail="Unable to create Super Admin account.",
+#             )
+
+#     # 6. Generate JWT using database ID and database role
+#     access_token = create_access_token(
+#         user_id=str(super_admin.id),
+#         role=super_admin.role,
+#     )
+
+#     return LoginResponse(access_token=access_token)
+
+
+# Super Admin: Set up Microsoft Authenticator
+
+
+# Super Admin: Generate Authenticator QR code
+@router.post("/super-admin/mfa/setup")
+def setup_super_admin_mfa(
+    db: Session = Depends(get_db),
+    challenge_data=Depends(get_super_admin_mfa_challenge),
+):
+    current_admin, challenge = challenge_data
+
+    if current_admin.is_totp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Authenticator MFA is already enabled.",
+        )
+
+    if not current_admin.totp_secret:
+        current_admin.totp_secret = generate_totp_secret()
+
+    secret = current_admin.totp_secret
+
+    qr_code = generate_totp_qr_code(
+        email=current_admin.email,
+        secret=secret,
+    )
+
+    db.commit()
+
+    return {
+        "message": "Scan this QR code using Microsoft Authenticator.",
+        "qr_code": qr_code,
+    }
+
+
+# Super Admin: Verify and activate Authenticator
+@router.post("/super-admin/mfa/verify-setup")
+def verify_super_admin_mfa_setup(
+    data: SuperAdminMFASetupVerifyRequest,
+    db: Session = Depends(get_db),
+    challenge_data=Depends(get_super_admin_mfa_challenge),
+):
+    current_admin, challenge = challenge_data
+
+    if current_admin.is_totp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Authenticator MFA is already enabled.",
+        )
+
+    if not current_admin.totp_secret:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authenticator setup has not been initiated.",
+        )
+
+    if challenge.attempts >= 5:
+        challenge.is_used = True
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Maximum verification attempts exceeded. Please log in again.",
+        )
+    verified_counter = verify_totp_code(
+        current_admin.totp_secret,
+        data.code,
+        current_admin.last_totp_counter,
+    )
+    if verified_counter is None:
+        challenge.attempts += 1
+
+        if challenge.attempts >= 5:
+            challenge.is_used = True
+
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or already used authenticator verification code.",
+        )
+    current_admin.last_totp_counter = verified_counter
+    current_admin.is_totp_enabled = True
+    challenge.is_used = True
+
+    db.commit()
+    db.refresh(current_admin)
+
+    access_token = create_access_token(
+        user_id=str(current_admin.id),
+        role="super_admin",
+    )
+
+    return {
+        "message": "Microsoft Authenticator has been enabled successfully.",
+        "access_token": access_token,
+        "token_type": "bearer",
+    }
+
+# Super Admin: Verify Authenticator during subsequent logins
+
+# Super Admin: Verify Authenticator during subsequent logins
+@router.post(
+    "/super-admin/verify-mfa",
+    response_model=SuperAdminLoginResponse,
+)
+def verify_super_admin_mfa(
+    data: SuperAdminMFAVerifyRequest,
+    db: Session = Depends(get_db),
+    challenge_data=Depends(get_super_admin_mfa_challenge),
+):
+    current_admin, challenge = challenge_data
+
+    if not current_admin.is_totp_enabled or not current_admin.totp_secret:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authenticator MFA is not configured.",
+        )
+
+    if challenge.attempts >= 5:
+        challenge.is_used = True
+        db.commit()
+
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Maximum MFA verification attempts exceeded. Please log in again.",
+        )
+
+    verified_counter = verify_totp_code(
+        current_admin.totp_secret,
+        data.code,
+        current_admin.last_totp_counter,
+    )
+
+    if verified_counter is None:
+        challenge.attempts += 1
+
+        if challenge.attempts >= 5:
+            challenge.is_used = True
+
+        db.commit()
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or already used authenticator verification code.",
+        )
+
+    current_admin.last_totp_counter = verified_counter
+    challenge.is_used = True
+
+    db.commit()
+
+    access_token = create_access_token(
+        user_id=str(current_admin.id),
+        role="super_admin",
+    )
+
+    return SuperAdminLoginResponse(
+        access_token=access_token,
+        token_type="bearer",
+    )
+
+@router.post(
+    "/super-admin/login",
+    response_model=SuperAdminLoginChallengeResponse,
+)
+def super_admin_login(
+    data: SuperAdminLoginRequest,
     db: Session = Depends(get_db),
 ):
-    # 1. Validate OAuth state
-    stored_state = request.cookies.get("microsoft_oauth_state")
+    email = str(data.email).strip().lower()
+
+    super_admin = db.query(SuperAdmin).filter(SuperAdmin.email == email).first()
 
     if (
-        not state
-        or not stored_state
-        or not hmac.compare_digest(state, stored_state)
-        or not verify_oauth_state(state)
+        not super_admin
+        or not super_admin.is_active
+        or not verify_password(data.password, super_admin.password_hash)
     ):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired Microsoft authentication state.",
-        )
-
-    # Clear OAuth state cookie after successful validation
-    response.delete_cookie(
-        key="microsoft_oauth_state",
-        httponly=True,
-        secure=False,
-        samesite="lax",
-    )
-
-    if error:
-        raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Microsoft authentication was unsuccessful.",
+            detail="Invalid email or password.",
         )
 
-    if not code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Authorization code is missing.",
-        )
+    challenge_id = uuid.uuid4()
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
-    # 2. Exchange authorization code for Microsoft tokens
+    challenge = SuperAdminLoginChallenge(
+        id=challenge_id,
+        super_admin_id=super_admin.id,
+        expires_at=expires_at,
+    )
     try:
-        token_result = get_microsoft_user_token(code)
-    except ValueError:
+        db.add(challenge)
+        db.commit()
+    except Exception:
+        db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Microsoft authentication failed.",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to create MFA login challenge."
         )
 
-    access_token = token_result.get("access_token")
-
-    if not access_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unable to retrieve Microsoft access token.",
-        )
-
-    # 3. Retrieve Microsoft profile through Graph API
-    try:
-        microsoft_profile = get_microsoft_user_profile(access_token)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unable to retrieve Microsoft profile.",
-        )
-
-    microsoft_user_id = microsoft_profile.get("id")
-
-    microsoft_email = microsoft_profile.get("mail") or microsoft_profile.get(
-        "userPrincipalName"
+    challenge_token = create_mfa_challenge_token(
+        super_admin_id=str(super_admin.id),
+        challenge_id=str(challenge_id),
     )
 
-    full_name = microsoft_profile.get("displayName")
-
-    if not microsoft_user_id or not microsoft_email:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incomplete Microsoft profile information.",
-        )
-
-    microsoft_email = microsoft_email.strip().lower()
-
-    # 4. Check whether this Microsoft account already exists
-    super_admin = (
-        db.query(SuperAdmin)
-        .filter(SuperAdmin.microsoft_user_id == microsoft_user_id)
-        .first()
+    return SuperAdminLoginChallengeResponse(
+        message=(
+            "Authenticator setup is required."
+            if not super_admin.is_totp_enabled
+            else "Password verified. Enter your Authenticator code."
+        ),
+        challenge_token=challenge_token,
+        available_methods=["authenticator"],
+        setup_required=not super_admin.is_totp_enabled,
     )
-
-    if super_admin:
-        # Check whether the Super Admin account is active
-        if not super_admin.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This Super Admin account is inactive.",
-            )
-        if super_admin.email.strip().lower() != microsoft_email:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Microsoft account information does not match.",
-            )
-    else:
-        # 5. Bootstrap the first Super Admin
-        existing_super_admin = db.query(SuperAdmin).first()
-
-        authorized_email = settings.MICROSOFT_ADMIN_EMAIL.strip().lower()
-
-        if existing_super_admin:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This Microsoft account is not registered as a Super Admin.",
-            )
-
-        if microsoft_email != authorized_email:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This Microsoft account is not authorized as a Super Admin.",
-            )
-
-        super_admin = SuperAdmin(
-            full_name=full_name or microsoft_email,
-            email=microsoft_email,
-            microsoft_user_id=microsoft_user_id,
-            role="super_admin",
-            is_active=True,
-        )
-
-        db.add(super_admin)
-
-        try:
-            db.commit()
-            db.refresh(super_admin)
-
-        except IntegrityError:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Super Admin account already exists.",
-            )
-
-        except Exception:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Unable to create Super Admin account.",
-            )
-
-    # 6. Generate JWT using database ID and database role
-    access_token = create_access_token(
-        user_id=str(super_admin.id),
-        role=super_admin.role,
-    )
-
-    return LoginResponse(access_token=access_token)

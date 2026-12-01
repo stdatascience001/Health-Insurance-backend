@@ -1,6 +1,7 @@
 import uuid
+from sqlalchemy import BigInteger
 
-from sqlalchemy import Column, String, Boolean, DateTime
+from sqlalchemy import Column, String, Boolean, DateTime, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 
@@ -28,14 +29,16 @@ class SuperAdmin(Base):
         index=True,
     )
 
-    microsoft_user_id = Column(
-        String(100),
+    password_hash = Column(
+        String(255),
         nullable=False,
-        unique=True,
     )
 
     role = Column(
-        String(30), nullable=False, default="super_admin", server_default="super_admin"
+        String(30),
+        nullable=False,
+        default="super_admin",
+        server_default="super_admin",
     )
 
     is_active = Column(
@@ -43,6 +46,30 @@ class SuperAdmin(Base):
         nullable=False,
         default=True,
         server_default="true",
+    )
+
+    # Authenticator MFA
+    totp_secret = Column(
+        Text,
+        nullable=True,
+    )
+
+    is_totp_enabled = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
+
+    last_totp_counter = Column(
+        BigInteger,
+        nullable=True,
+    )
+
+    # Recovery codes (hashed values stored here)
+    recovery_codes = Column(
+        Text,
+        nullable=True,
     )
 
     created_at = Column(
