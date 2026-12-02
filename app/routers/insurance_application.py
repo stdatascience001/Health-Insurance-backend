@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.database.connection import get_db
 from app.models.user import User
 from app.models.plan import Plan
+from app.models.plan_pricing_rule import PlanPricingRule
 from app.models.customer import Customer
 from app.models.insurance_application import InsuranceApplication
 from app.models.policy import Policy
@@ -19,8 +20,14 @@ from app.schemas.insurance_application import (
 )
 
 from app.core.dependency import get_current_user, get_current_admin_or_super_admin
+from app.models.application_dependent import ApplicationDependent
 
 router = APIRouter(prefix="/applications", tags=["Insurance Applications"])
+
+
+def calculate_age(date_of_birth: date) -> int:
+    today = date.today()
+    return relativedelta(today, date_of_birth).years
 
 
 # Helper function to format application response.
@@ -31,6 +38,11 @@ def format_application(application):
         "customer_id": str(application.customer_id),
         "plan_id": str(application.plan_id),
         "plan_name": application.plan.name,
+        "pricing_rule_id": (
+            str(application.pricing_rule_id) if application.pricing_rule_id else None
+        ),
+        "duration_months": application.duration_months,
+        "premium_frequency": application.premium_frequency,
         "premium_amount": str(application.premium_amount),
         "coverage_amount": str(application.coverage_amount),
         "date_of_birth": application.date_of_birth.isoformat(),
@@ -48,8 +60,17 @@ def format_application(application):
         "created_at": (
             application.created_at.isoformat() if application.created_at else None
         ),
+        "child_dependent": (
+            {
+                "full_name": application.dependent.full_name,
+                "date_of_birth": application.dependent.date_of_birth.isoformat(),
+                "gender": application.dependent.gender,
+                "inclusion_category": application.dependent.inclusion_category,
+            }
+            if application.dependent
+            else None
+        ),
     }
-
 
 # 1. Submit Insurance Application
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -63,12 +84,18 @@ def create_application(
 
     if not customer or customer.is_deleted:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Customer profile not found."
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer profile not found.",
         )
 
     # Check whether selected plan exists and is active
     plan = (
-        db.query(Plan).filter(Plan.id == data.plan_id, Plan.is_active == True).first()
+        db.query(Plan)
+        .filter(
+            Plan.id == data.plan_id,
+            Plan.is_active == True,
+        )
+        .first()
     )
 
     if not plan:
@@ -77,10 +104,75 @@ def create_application(
             detail="Insurance plan not found or inactive.",
         )
 
-    # Create application
+    # Calculate customer's age
+    customer_age = calculate_age(data.date_of_birth)
+
+    if customer_age < plan.min_entry_age or customer_age > plan.max_entry_age:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Applicant age ({customer_age}) must be between "
+                f"{plan.min_entry_age} and {plan.max_entry_age} for this plan."
+            ),
+        )
+
+    # Find matching active pricing rule
+    pricing_rule = (
+        db.query(PlanPricingRule)
+        .filter(
+            PlanPricingRule.plan_id == plan.id,
+            PlanPricingRule.is_active == True,
+            PlanPricingRule.min_age <= customer_age,
+            PlanPricingRule.max_age >= customer_age,
+            PlanPricingRule.premium_frequency == data.premium_frequency,
+        )
+        .first()
+    )
+
+    if not pricing_rule:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "No active pricing rule is available for this customer's age "
+                "and selected payment frequency."
+            ),
+        )
+
+    # Validate child details if a dependent is included
+    if data.child_dependent:
+        if data.child_dependent.date_of_birth == data.date_of_birth:
+            raise HTTPException(
+                status_code=400,
+                detail="The child and primary applicant cannot have the same date of birth.",
+            )
+
+        child_age = calculate_age(data.child_dependent.date_of_birth)
+
+        if (
+            data.child_dependent.inclusion_category == "initially_included"
+            and not 0 <= child_age <= 5
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Initially included children must be between 0 and 5 years old.",
+            )
+
+        if (
+            data.child_dependent.inclusion_category == "separately_added"
+            and not 6 <= child_age <= 10
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Separately added children must be between 6 and 10 years old.",
+            )
+
+    # Create application using the matched pricing rule
     application = InsuranceApplication(
         customer_id=customer.id,
         plan_id=plan.id,
+        pricing_rule_id=pricing_rule.id,
+        duration_months=pricing_rule.duration_months,
+        premium_frequency=pricing_rule.premium_frequency,
         date_of_birth=data.date_of_birth,
         gender=data.gender,
         address=data.address,
@@ -89,11 +181,21 @@ def create_application(
         nominee_dob=data.nominee_dob,
         nominee_phone=data.nominee_phone,
         medical_history=data.medical_history,
-        premium_amount=plan.premium_amount,
-        coverage_amount=plan.coverage_amount,
+        premium_amount=pricing_rule.premium_amount,
+        coverage_amount=pricing_rule.coverage_amount,
         status="pending",
     )
 
+    # Attach child dependent if provided
+    if data.child_dependent:
+        dependent = ApplicationDependent(
+            full_name=data.child_dependent.full_name,
+            date_of_birth=data.child_dependent.date_of_birth,
+            gender=data.child_dependent.gender,
+            inclusion_category=data.child_dependent.inclusion_category,
+        )
+
+        application.dependent = dependent
     try:
         db.add(application)
         db.commit()
@@ -134,7 +236,7 @@ def get_my_applications(
 # 3. Admin views all applications (DONE)
 @router.get("/")
 def get_all_applications(
-    page: int = Query(1, ge=1), 
+    page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin_or_super_admin),
@@ -247,8 +349,12 @@ def review_application(
     else:
         application.rejection_reason = None
 
-        # This is when the status is approved by the admin the policy gets issued to the customer with the below details....
-
+        # Validate application duration before issuing policy
+        if not application.duration_months:
+            raise HTTPException(
+                status_code=400,
+                detail="Application duration is missing. Cannot issue policy.",
+            )
         start_date = date.today()
         policy = Policy(
             policy_number=f"POL-{uuid.uuid4().hex[:10].upper()}",
@@ -258,12 +364,8 @@ def review_application(
             premium_amount=application.premium_amount,
             coverage_amount=application.coverage_amount,
             start_date=start_date,
-            end_date=start_date
-            + relativedelta(
-                months=application.plan.duration_months
-            ),  # Temporary; we'll calculate this later.
+            end_date=start_date + relativedelta(months=application.duration_months),
         )
-
         db.add(policy)
 
     db.commit()

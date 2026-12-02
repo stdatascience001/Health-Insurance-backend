@@ -10,4 +10,5 @@ from app.models.plan_condition import PlanCondition
 from app.models.plan_pricing_rule import PlanPricingRule
 from app.models.premium_quote import PremiumQuote
 from app.models.super_admin import SuperAdmin
+from app.models.application_dependent import ApplicationDependent
 from app.models.super_admin_login_challenge import SuperAdminLoginChallenge

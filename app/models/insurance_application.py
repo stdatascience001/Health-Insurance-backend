@@ -62,3 +62,6 @@ class InsuranceApplication(Base):
     customer = relationship("Customer", back_populates="applications")
     plan = relationship("Plan", back_populates="applications")
     pricing_rule = relationship("PlanPricingRule")
+
+    #Relationship with the application_dependent
+    dependent = relationship("ApplicationDependent",back_populates="application",uselist=False,cascade="all, delete-orphan",)

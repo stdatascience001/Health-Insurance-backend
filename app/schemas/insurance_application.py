@@ -5,14 +5,33 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator, field_validator
 from uuid import UUID
 
+class ChildDependentCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=150)
+    date_of_birth: date
+    gender: str = Field(min_length=1, max_length=20)
+
+    inclusion_category: Literal[
+        "initially_included",
+        "separately_added",
+    ]
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def validate_child_dob(cls, value):
+        if value >= date.today():
+            raise ValueError("Child's date of birth must be in the past.")
+        return value
+
 class InsuranceApplicationCreate(BaseModel):
     plan_id: UUID
-    coverage_amount: Decimal = Field(gt=0)
-    premium_frequency: Literal["monthly","annual"]
+    # coverage_amount: Decimal = Field(gt=0)
+    premium_frequency: Literal["monthly", "annual"]
 
     date_of_birth: date
     gender: str = Field(min_length=1, max_length=20)
     address: str = Field(min_length=5)
+
+    child_dependent: ChildDependentCreate | None = None
 
     nominee_name: str = Field(min_length=2, max_length=150)
     nominee_relationship: str = Field(min_length=2, max_length=50)
@@ -27,7 +46,6 @@ class InsuranceApplicationCreate(BaseModel):
         if value is not None and value >= date.today():
             raise ValueError("Date of birth must be in the past.")
         return value
-
 
 # For the admin so they can approve or reject the application.
 class InsuranceApplicationReview(BaseModel):

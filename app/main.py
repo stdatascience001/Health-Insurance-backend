@@ -44,6 +44,7 @@ app.include_router(application_router)
 app.include_router(policy_router)
 app.include_router(contact_inquiries.router)
 
+
 @app.get("/")
 def root():
     return {"message": "Health Insurance API is running."}
