@@ -18,6 +18,8 @@ router = APIRouter(prefix="/policies", tags=["Policies"])
 
 
 def format_policy(policy):
+    application = policy.application
+    dependent = application.dependent if application else None
     return {
         "id": str(policy.id),
         "policy_number": policy.policy_number,
@@ -25,12 +27,28 @@ def format_policy(policy):
         "customer_id": str(policy.customer_id),
         "plan_id": str(policy.plan_id),
         "plan_name": policy.plan.name,
+
+        #Premium Breakdown
+        "primary_premium": str(application.primary_premium),
+        "child_premium": str(application.child_premium),
         "premium_amount": str(policy.premium_amount),
+
         "coverage_amount": str(policy.coverage_amount),
         "start_date": policy.start_date.isoformat(),
         "end_date": policy.end_date.isoformat(),
         "status": policy.status,
-        "created_at": policy.created_at.isoformat() if policy.created_at else None,
+        "created_at": (policy.created_at.isoformat() if policy.created_at else None),
+
+        #Child dependent details
+        "child_dependent": (
+            {
+                "full_name": dependent.full_name,
+                "date_of_birth": dependent.date_of_birth.isoformat(),
+                "gender": dependent.gender,
+                "inclusion_category": dependent.inclusion_category,
+            }
+            if dependent else None
+        ),
     }
 
 

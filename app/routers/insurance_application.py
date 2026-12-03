@@ -2,6 +2,7 @@ import uuid
 from uuid import UUID
 from datetime import date
 from dateutil.relativedelta import relativedelta
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
@@ -13,6 +14,11 @@ from app.models.plan_pricing_rule import PlanPricingRule
 from app.models.customer import Customer
 from app.models.insurance_application import InsuranceApplication
 from app.models.policy import Policy
+
+from app.service.child_pricing_service import (
+    calculate_child_premium,
+    was_child_previously_covered,
+)
 
 from app.schemas.insurance_application import (
     InsuranceApplicationCreate,
@@ -43,6 +49,9 @@ def format_application(application):
         ),
         "duration_months": application.duration_months,
         "premium_frequency": application.premium_frequency,
+        "primary_premium": str(application.primary_premium),
+        "premium_amount": str(application.premium_amount),
+        "child_premium": str(application.child_premium),
         "premium_amount": str(application.premium_amount),
         "coverage_amount": str(application.coverage_amount),
         "date_of_birth": application.date_of_birth.isoformat(),
@@ -71,6 +80,7 @@ def format_application(application):
             else None
         ),
     }
+
 
 # 1. Submit Insurance Application
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -139,31 +149,70 @@ def create_application(
         )
 
     # Validate child details if a dependent is included
+    # Calculate child premium if a dependent is included
+
+    child_premium = Decimal("0.00")
+
     if data.child_dependent:
-        if data.child_dependent.date_of_birth == data.date_of_birth:
-            raise HTTPException(
-                status_code=400,
-                detail="The child and primary applicant cannot have the same date of birth.",
-            )
 
         child_age = calculate_age(data.child_dependent.date_of_birth)
 
-        if (
-            data.child_dependent.inclusion_category == "initially_included"
-            and not 0 <= child_age <= 5
-        ):
+        if data.child_dependent.date_of_birth <= data.date_of_birth:
             raise HTTPException(
                 status_code=400,
-                detail="Initially included children must be between 0 and 5 years old.",
+                detail="Child's date of birth must be later than the primary applicant's date of birth.",
             )
 
-        if (
-            data.child_dependent.inclusion_category == "separately_added"
-            and not 6 <= child_age <= 10
-        ):
+        inclusion_category = data.child_dependent.inclusion_category
+
+        if child_age < 6:
+            if inclusion_category != "initially_included":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Children below 6 years must be initially included.",
+                )
+
+        elif inclusion_category == "initially_included":
+            previously_covered = was_child_previously_covered(
+                db=db,
+                customer_id=customer.id,
+                full_name=data.child_dependent.full_name,
+                date_of_birth=data.child_dependent.date_of_birth,
+            )
+
+            if not previously_covered:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Only previously covered children can use the initially included transition pricing.",
+                )
+
+        elif inclusion_category == "separately_added":
+            if not 6 <= child_age <= 10:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Separately added children must be between 6 and 10 years old.",
+                )
+        else:
             raise HTTPException(
                 status_code=400,
-                detail="Separately added children must be between 6 and 10 years old.",
+                detail="Invalid child inclusion category.",
+            )
+
+        try:
+            child_premium = calculate_child_premium(
+                db=db,
+                date_of_birth=data.child_dependent.date_of_birth,
+                inclusion_category=inclusion_category,
+                effective_date=date.today(),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        # Child pricing is currently annual only.
+        if child_premium > 0 and data.premium_frequency != "annual":
+            raise HTTPException(
+                status_code=400,
+                detail="Applications with an additional child premium currently require annual payment.",
             )
 
     # Create application using the matched pricing rule
@@ -173,6 +222,8 @@ def create_application(
         pricing_rule_id=pricing_rule.id,
         duration_months=pricing_rule.duration_months,
         premium_frequency=pricing_rule.premium_frequency,
+        primary_premium=Decimal(str(pricing_rule.premium_amount)),
+        child_premium=child_premium,
         date_of_birth=data.date_of_birth,
         gender=data.gender,
         address=data.address,
@@ -181,7 +232,7 @@ def create_application(
         nominee_dob=data.nominee_dob,
         nominee_phone=data.nominee_phone,
         medical_history=data.medical_history,
-        premium_amount=pricing_rule.premium_amount,
+        premium_amount=(Decimal(str(pricing_rule.premium_amount)) + child_premium),
         coverage_amount=pricing_rule.coverage_amount,
         status="pending",
     )
