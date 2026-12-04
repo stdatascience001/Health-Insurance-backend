@@ -17,7 +17,7 @@ from app.models.super_admin import SuperAdmin
 router = APIRouter(prefix="/policies", tags=["Policies"])
 
 
-def format_policy(policy):
+def format_policy(policy, cancellation_request=None):
     application = policy.application
     dependent = application.dependent if application else None
     return {
@@ -37,6 +37,24 @@ def format_policy(policy):
         "start_date": policy.start_date.isoformat(),
         "end_date": policy.end_date.isoformat(),
         "status": policy.status,
+        "cancellation_request": (
+            {
+                "id": str(cancellation_request.id),
+                "status": cancellation_request.status,
+                "reason": cancellation_request.reason,
+                "additional_comments": cancellation_request.additional_comments,
+                "admin_remarks": cancellation_request.admin_remarks,
+                "requested_at": (
+                    cancellation_request.requested_at.isoformat()
+                    if cancellation_request.requested_at else None
+                ),
+                "reviewed_at": (
+                    cancellation_request.reviewed_at.isoformat()
+                    if cancellation_request.reviewed_at else None
+                ),
+            }
+            if cancellation_request else None
+            ),
         "created_at": (policy.created_at.isoformat() if policy.created_at else None),
 
         #Child dependent details
@@ -77,16 +95,39 @@ def format_cancellation_request(request):
 # Customer: View own policies
 @router.get("/my")
 def get_my_policies(
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     customer = current_user.customer
 
     if not customer or customer.is_deleted:
         raise HTTPException(status_code=404, detail="Customer not found.")
 
-    policies = db.query(Policy).filter(Policy.customer_id == customer.id).all()
+    policies = (
+        db.query(Policy)
+        .filter(Policy.customer_id == customer.id)
+        .all()
+    )
 
-    return [format_policy(policy) for policy in policies]
+    result = []
+
+    for policy in policies:
+        cancellation_request = (
+            db.query(PolicyCancellationRequest)
+            .filter(
+                PolicyCancellationRequest.policy_id == policy.id
+            )
+            .order_by(
+                PolicyCancellationRequest.requested_at.desc()
+            )
+            .first()
+        )
+
+        result.append(
+            format_policy(policy, cancellation_request)
+        )
+
+    return result
 
 
 # Admin: View all policies (DONE)
