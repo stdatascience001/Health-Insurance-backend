@@ -31,6 +31,7 @@ def format_policy(policy, cancellation_request=None):
         #Premium Breakdown
         "primary_premium": str(application.primary_premium),
         "child_premium": str(application.child_premium),
+        "disease_premium": str(policy.disease_premium),
         "premium_amount": str(policy.premium_amount),
 
         "coverage_amount": str(policy.coverage_amount),
@@ -67,6 +68,15 @@ def format_policy(policy, cancellation_request=None):
             }
             if dependent else None
         ),
+
+        # Disease declarations
+        "diseases": [
+            {
+                "id": str(item.disease_id),
+                "name": item.disease_name,
+            }
+            for item in policy.diseases
+        ],
     }
 
 

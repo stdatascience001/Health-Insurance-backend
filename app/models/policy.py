@@ -18,6 +18,12 @@ class Policy(Base):
     application_id = Column(UUID(as_uuid=True),ForeignKey("insurance_applications.id"),unique=True,nullable=False)
     customer_id = Column(UUID(as_uuid=True),ForeignKey("customers.id"),nullable=False)
     plan_id = Column(UUID(as_uuid=True),  ForeignKey("plans.id"),nullable=False)
+
+    #premium_breakdown
+    base_premium = Column(Numeric(10,2), nullable=False)
+    disease_premium = Column(Numeric(10,2), nullable=False, default=0)
+
+    #Final Calculated amount
     premium_amount = Column(Numeric(10, 2), nullable=False)
     coverage_amount = Column(Numeric(12, 2), nullable=False)
 
@@ -27,6 +33,8 @@ class Policy(Base):
     status = Column(String(20), default="active", nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
-    application = relationship("InsuranceApplication")
+    #Relationships with other tables
+    application = relationship("InsuranceApplication", back_populates="policy")
     customer = relationship("Customer")
     plan = relationship("Plan")
+    diseases = relationship("PolicyDisease", back_populates="policy",cascade="all, delete-orphan")

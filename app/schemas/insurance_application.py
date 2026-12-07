@@ -40,6 +40,24 @@ class InsuranceApplicationCreate(BaseModel):
 
     medical_history: str | None = None
 
+    disease_ids: list[UUID] = Field(default_factory=list)
+    other_disease_description: str | None = Field(default=None, max_length=500,)
+
+
+    #Customers can submit no unlisted disease.
+    # Customers can enter an unlisted disease name.
+    # Empty spaces are treated as None.
+    # The description cannot exceed 500 characters.
+    @field_validator("other_disease_description")
+    @classmethod
+    def validate_other_disease(cls, value):
+        if value is not None:
+            value = value.strip()
+
+            if not value:
+                return None
+        return value
+
     @field_validator("date_of_birth", "nominee_dob")
     @classmethod
     def validate_dates(cls, value):

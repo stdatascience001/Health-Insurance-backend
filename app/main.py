@@ -14,6 +14,7 @@ from app.routers import contact_inquiries
 from app.routers import super_admin
 from app.models.policy_cancellation import PolicyCancellationRequest
 from app.routers import child_pricing
+from app.routers import disease
 
 app = FastAPI(
     title="Health Care Insurance API",
@@ -45,6 +46,7 @@ app.include_router(application_router)
 app.include_router(policy_router)
 app.include_router(contact_inquiries.router)
 app.include_router(child_pricing.router)
+app.include_router(disease.router)
 
 
 @app.get("/")

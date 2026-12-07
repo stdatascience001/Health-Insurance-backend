@@ -14,3 +14,5 @@ from app.models.application_dependent import ApplicationDependent
 from app.models.super_admin_login_challenge import SuperAdminLoginChallenge
 from app.models.child_pricing_category import ChildPricingCategory
 from app.models.child_age_band_rule import ChildAgeBandRule
+from app.models.policy_disease import PolicyDisease
+from app.models.disease import Disease

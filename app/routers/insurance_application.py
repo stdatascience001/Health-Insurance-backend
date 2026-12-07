@@ -5,7 +5,7 @@ from dateutil.relativedelta import relativedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database.connection import get_db
 from app.models.user import User
@@ -13,6 +13,8 @@ from app.models.plan import Plan
 from app.models.plan_pricing_rule import PlanPricingRule
 from app.models.customer import Customer
 from app.models.insurance_application import InsuranceApplication
+from app.models.disease import Disease
+from app.models.policy_disease import PolicyDisease
 from app.models.policy import Policy
 
 from app.service.child_pricing_service import (
@@ -23,6 +25,11 @@ from app.service.child_pricing_service import (
 from app.schemas.insurance_application import (
     InsuranceApplicationCreate,
     InsuranceApplicationReview,
+)
+
+from app.service.policy_diseases import (
+    calculate_disease_premium,
+    calculate_policy_premium
 )
 
 from app.core.dependency import get_current_user, get_current_admin_or_super_admin
@@ -39,6 +46,24 @@ def calculate_age(date_of_birth: date) -> int:
 # Helper function to format application response.
 # The format_application() function is used to convert an Insurance Application database object into a Python dictionary that can be returned as an API response (JSON).
 def format_application(application):
+    # For approved applications, use policy values. For pending, use application values.
+    if application.policy:
+        # Approved application - use policy data for base/disease/total, but child_premium from application
+        primary_premium = application.policy.base_premium
+        child_premium = application.child_premium  # Child premium is stored in application
+        disease_premium = application.policy.disease_premium
+        premium_amount = application.policy.premium_amount
+    else:
+        # Pending application - calculate disease premium for display
+        disease_count = sum(1 for item in application.diseases if not item.is_other_disease)
+        disease_premium = calculate_disease_premium(
+            application.primary_premium,
+            disease_count,
+        )
+        primary_premium = application.primary_premium
+        child_premium = application.child_premium
+        premium_amount = application.premium_amount
+
     return {
         "id": str(application.id),
         "customer_id": str(application.customer_id),
@@ -49,10 +74,10 @@ def format_application(application):
         ),
         "duration_months": application.duration_months,
         "premium_frequency": application.premium_frequency,
-        "primary_premium": str(application.primary_premium),
-        "premium_amount": str(application.premium_amount),
-        "child_premium": str(application.child_premium),
-        "premium_amount": str(application.premium_amount),
+        "primary_premium": str(primary_premium),
+        "child_premium": str(child_premium),
+        "disease_premium": str(disease_premium),
+        "premium_amount": str(premium_amount),
         "coverage_amount": str(application.coverage_amount),
         "date_of_birth": application.date_of_birth.isoformat(),
         "gender": application.gender,
@@ -79,6 +104,19 @@ def format_application(application):
             if application.dependent
             else None
         ),
+        "diseases": [
+            {
+                "id": str(item.disease_id) if item.disease_id else None,
+                "name": item.disease_name,
+                "is_other_disease": item.is_other_disease,
+                "other_disease_description": item.other_disease_description,
+            }
+            for item in (
+                application.policy.diseases
+                if application.policy
+                else application.diseases
+            )
+        ],
     }
 
 
@@ -215,7 +253,36 @@ def create_application(
                 detail="Applications with an additional child premium currently require annual payment.",
             )
 
+    # Fetch selected diseases first to calculate disease premium
+    selected_diseases = []
+    if data.disease_ids:
+        if len(data.disease_ids) != len(set(data.disease_ids)):
+            raise HTTPException(
+                status_code=400,
+                detail="Duplicate diseases are not allowed.",
+            )
+        selected_diseases = (
+            db.query(Disease)
+            .filter(
+                Disease.id.in_(data.disease_ids),
+                Disease.is_active == True,
+            )
+            .all()
+        )
+        if len(selected_diseases) != len(data.disease_ids):
+            raise HTTPException(
+                status_code=400,
+                detail="One or more selected diseases are invalid or inactive.",
+            )
+
     # Create application using the matched pricing rule
+    # Calculate disease premium for configured diseases
+    disease_count = len(selected_diseases)
+    disease_premium = calculate_disease_premium(
+        Decimal(str(pricing_rule.premium_amount)),
+        disease_count,
+    )
+
     application = InsuranceApplication(
         customer_id=customer.id,
         plan_id=plan.id,
@@ -232,7 +299,7 @@ def create_application(
         nominee_dob=data.nominee_dob,
         nominee_phone=data.nominee_phone,
         medical_history=data.medical_history,
-        premium_amount=(Decimal(str(pricing_rule.premium_amount)) + child_premium),
+        premium_amount=(Decimal(str(pricing_rule.premium_amount)) + child_premium + disease_premium),
         coverage_amount=pricing_rule.coverage_amount,
         status="pending",
     )
@@ -247,6 +314,26 @@ def create_application(
         )
 
         application.dependent = dependent
+
+    # Attach selected diseases to the application
+    for disease in selected_diseases:
+        application.diseases.append(
+            PolicyDisease(
+                disease_id=disease.id,
+                disease_name=disease.name,
+                premium_increase_percentage=Decimal("2.00"),
+            )
+        )
+    if data.other_disease_description:
+        application.diseases.append(
+            PolicyDisease(
+                disease_name="Other",
+                disease_id=None,
+                other_disease_description=data.other_disease_description,
+                is_other_disease=True,
+                premium_increase_percentage=Decimal("0.00"),
+            )
+        )
     try:
         db.add(application)
         db.commit()
@@ -276,6 +363,7 @@ def get_my_applications(
 
     applications = (
         db.query(InsuranceApplication)
+        .options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
         .filter(InsuranceApplication.customer_id == customer.id)
         .order_by(InsuranceApplication.created_at.desc())
         .all()
@@ -302,7 +390,8 @@ def get_all_applications(
 
     # Fetch only the records required for the current page
     applications = (
-        query.order_by(
+        query.options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
+        .order_by(
             InsuranceApplication.created_at.desc(),
             InsuranceApplication.id.desc(),
         )
@@ -338,6 +427,7 @@ def get_application(
 ):
     application = (
         db.query(InsuranceApplication)
+        .options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
         .filter(InsuranceApplication.id == application_id)
         .first()
     )
@@ -379,6 +469,7 @@ def review_application(
 ):
     application = (
         db.query(InsuranceApplication)
+        .options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
         .filter(InsuranceApplication.id == application_id)
         .first()
     )
@@ -391,33 +482,58 @@ def review_application(
             status_code=400, detail="Only pending applications can be reviewed."
         )
 
-    application.status = data.status
-
     if data.status == "rejected":
+        application.status = "rejected"
         application.rejection_reason = (
             data.rejection_reason.strip() if data.rejection_reason else None
         )
-    else:
-        application.rejection_reason = None
 
+    else:
         # Validate application duration before issuing policy
         if not application.duration_months:
             raise HTTPException(
                 status_code=400,
                 detail="Application duration is missing. Cannot issue policy.",
             )
+
+        # Store disease records before transferring them
+        declared_diseases = list(application.diseases)
+        disease_count = sum(1 for item in declared_diseases if not item.is_other_disease)
+
         start_date = date.today()
+
         policy = Policy(
             policy_number=f"POL-{uuid.uuid4().hex[:10].upper()}",
             application_id=application.id,
             customer_id=application.customer_id,
             plan_id=application.plan_id,
+            base_premium=application.primary_premium,
+            disease_premium=0,
             premium_amount=application.premium_amount,
             coverage_amount=application.coverage_amount,
             start_date=start_date,
             end_date=start_date + relativedelta(months=application.duration_months),
         )
+
         db.add(policy)
+        db.flush()
+
+        # Transfer disease records from application to policy
+        for disease_record in declared_diseases:
+            disease_record.policy = policy
+            disease_record.application = None
+
+        # Calculate disease premium
+        policy.disease_premium = calculate_disease_premium(
+            policy.base_premium,
+            disease_count,
+        )
+
+        # Calculate final policy premium
+        policy.premium_amount = calculate_policy_premium(policy)
+
+        application.status = "approved"
+        application.rejection_reason = None
 
     db.commit()
     db.refresh(application)

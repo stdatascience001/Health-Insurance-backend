@@ -67,3 +67,5 @@ class InsuranceApplication(Base):
 
     #Relationship with the application_dependent
     dependent = relationship("ApplicationDependent",back_populates="application",uselist=False,cascade="all, delete-orphan",)
+    diseases = relationship("PolicyDisease",back_populates="application")
+    policy = relationship("Policy", back_populates="application", uselist=False)
