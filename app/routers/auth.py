@@ -605,58 +605,58 @@ def verify_super_admin_mfa(
         token_type="bearer",
     )
 
-@router.post(
-    "/super-admin/login",
-    response_model=SuperAdminLoginChallengeResponse,
-)
-def super_admin_login(
-    data: SuperAdminLoginRequest,
-    db: Session = Depends(get_db),
-):
-    email = str(data.email).strip().lower()
+# @router.post(
+#     "/super-admin/login",
+#     response_model=SuperAdminLoginChallengeResponse,
+# )
+# def super_admin_login(
+#     data: SuperAdminLoginRequest,
+#     db: Session = Depends(get_db),
+# ):
+#     email = str(data.email).strip().lower()
 
-    super_admin = db.query(SuperAdmin).filter(SuperAdmin.email == email).first()
+#     super_admin = db.query(SuperAdmin).filter(SuperAdmin.email == email).first()
 
-    if (
-        not super_admin
-        or not super_admin.is_active
-        or not verify_password(data.password, super_admin.password_hash)
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
-        )
+#     if (
+#         not super_admin
+#         or not super_admin.is_active
+#         or not verify_password(data.password, super_admin.password_hash)
+#     ):
+#         raise HTTPException(
+#             status_code=status.HTTP_401_UNAUTHORIZED,
+#             detail="Invalid email or password.",
+#         )
 
-    challenge_id = uuid.uuid4()
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+#     challenge_id = uuid.uuid4()
+#     expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
-    challenge = SuperAdminLoginChallenge(
-        id=challenge_id,
-        super_admin_id=super_admin.id,
-        expires_at=expires_at,
-    )
-    try:
-        db.add(challenge)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unable to create MFA login challenge."
-        )
+#     challenge = SuperAdminLoginChallenge(
+#         id=challenge_id,
+#         super_admin_id=super_admin.id,
+#         expires_at=expires_at,
+#     )
+#     try:
+#         db.add(challenge)
+#         db.commit()
+#     except Exception:
+#         db.rollback()
+#         raise HTTPException(
+#             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+#             detail="Unable to create MFA login challenge."
+#         )
 
-    challenge_token = create_mfa_challenge_token(
-        super_admin_id=str(super_admin.id),
-        challenge_id=str(challenge_id),
-    )
+#     challenge_token = create_mfa_challenge_token(
+#         super_admin_id=str(super_admin.id),
+#         challenge_id=str(challenge_id),
+#     )
 
-    return SuperAdminLoginChallengeResponse(
-        message=(
-            "Authenticator setup is required."
-            if not super_admin.is_totp_enabled
-            else "Password verified. Enter your Authenticator code."
-        ),
-        challenge_token=challenge_token,
-        available_methods=["authenticator"],
-        setup_required=not super_admin.is_totp_enabled,
-    )
+#     return SuperAdminLoginChallengeResponse(
+#         message=(
+#             "Authenticator setup is required."
+#             if not super_admin.is_totp_enabled
+#             else "Password verified. Enter your Authenticator code."
+#         ),
+#         challenge_token=challenge_token,
+#         available_methods=["authenticator"],
+#         setup_required=not super_admin.is_totp_enabled,
+#     )

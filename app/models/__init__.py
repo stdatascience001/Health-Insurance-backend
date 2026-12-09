@@ -16,3 +16,6 @@ from app.models.child_pricing_category import ChildPricingCategory
 from app.models.child_age_band_rule import ChildAgeBandRule
 from app.models.policy_disease import PolicyDisease
 from app.models.disease import Disease
+from app.models.plan_family_config import PlanFamilyConfig
+from app.models.plan_eligible_relationship import PlanEligibleRelationship
+from app.models.policy_member import PolicyMember

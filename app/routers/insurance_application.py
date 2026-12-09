@@ -29,7 +29,7 @@ from app.schemas.insurance_application import (
 
 from app.service.policy_diseases import (
     calculate_disease_premium,
-    calculate_policy_premium
+    calculate_policy_premium,
 )
 
 from app.core.dependency import get_current_user, get_current_admin_or_super_admin
@@ -50,12 +50,16 @@ def format_application(application):
     if application.policy:
         # Approved application - use policy data for base/disease/total, but child_premium from application
         primary_premium = application.policy.base_premium
-        child_premium = application.child_premium  # Child premium is stored in application
+        child_premium = (
+            application.child_premium
+        )  # Child premium is stored in application
         disease_premium = application.policy.disease_premium
         premium_amount = application.policy.premium_amount
     else:
         # Pending application - calculate disease premium for display
-        disease_count = sum(1 for item in application.diseases if not item.is_other_disease)
+        disease_count = sum(
+            1 for item in application.diseases if not item.is_other_disease
+        )
         disease_premium = calculate_disease_premium(
             application.primary_premium,
             disease_count,
@@ -152,7 +156,35 @@ def create_application(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Insurance plan not found or inactive.",
         )
+    
+    # Identify whether this is a Family or Individual plan
+    is_family_plan = plan.plan_type.strip().lower() == "family"     
 
+    # If this is a Family Insurance plan and the applicant has also provided a child through the old Individual Insurance child-dependent field, reject the request.
+    if is_family_plan and data.child_dependent:     
+        raise HTTPException(
+            status_code=400,
+            detail="Use family members when applying for a Family Insurance plan.",
+        )
+    
+    #This will prevent adding multiple family members to the individual plan.
+    if not is_family_plan and data.family_members:   
+        raise HTTPException(
+            status_code=400,
+            details="Family members can only be added to a Family Insurance plan."
+        )
+    #The Family Plan should include at least one family member. 
+    if is_family_plan and not data.family_members:
+        raise HTTPException(
+            status_code = 400,
+            details="At least one additional family member is required."
+        )
+    # minimum and maximum number of family members configured for the selected Family Insurance plan.
+    if is_family_plan:
+        family_config = plan.family_config
+        
+
+    
     # Calculate customer's age
     customer_age = calculate_age(data.date_of_birth)
 
@@ -300,7 +332,9 @@ def create_application(
         nominee_dob=data.nominee_dob,
         nominee_phone=data.nominee_phone,
         medical_history=data.medical_history,
-        premium_amount=(Decimal(str(pricing_rule.premium_amount)) + child_premium + disease_premium),
+        premium_amount=(
+            Decimal(str(pricing_rule.premium_amount)) + child_premium + disease_premium
+        ),
         coverage_amount=pricing_rule.coverage_amount,
         status="pending",
     )
@@ -323,7 +357,7 @@ def create_application(
                 disease_id=disease.id,
                 disease_name=disease.name,
                 premium_increase_percentage=Decimal("2.00"),
-                waiting_period_months=disease.waiting_period_months
+                waiting_period_months=disease.waiting_period_months,
             )
         )
     if data.other_disease_description:
@@ -365,7 +399,10 @@ def get_my_applications(
 
     applications = (
         db.query(InsuranceApplication)
-        .options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
+        .options(
+            joinedload(InsuranceApplication.diseases),
+            joinedload(InsuranceApplication.policy),
+        )
         .filter(InsuranceApplication.customer_id == customer.id)
         .order_by(InsuranceApplication.created_at.desc())
         .all()
@@ -392,7 +429,10 @@ def get_all_applications(
 
     # Fetch only the records required for the current page
     applications = (
-        query.options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
+        query.options(
+            joinedload(InsuranceApplication.diseases),
+            joinedload(InsuranceApplication.policy),
+        )
         .order_by(
             InsuranceApplication.created_at.desc(),
             InsuranceApplication.id.desc(),
@@ -429,7 +469,10 @@ def get_application(
 ):
     application = (
         db.query(InsuranceApplication)
-        .options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
+        .options(
+            joinedload(InsuranceApplication.diseases),
+            joinedload(InsuranceApplication.policy),
+        )
         .filter(InsuranceApplication.id == application_id)
         .first()
     )
@@ -471,7 +514,10 @@ def review_application(
 ):
     application = (
         db.query(InsuranceApplication)
-        .options(joinedload(InsuranceApplication.diseases), joinedload(InsuranceApplication.policy))
+        .options(
+            joinedload(InsuranceApplication.diseases),
+            joinedload(InsuranceApplication.policy),
+        )
         .filter(InsuranceApplication.id == application_id)
         .first()
     )
@@ -500,7 +546,9 @@ def review_application(
 
         # Store disease records before transferring them
         declared_diseases = list(application.diseases)
-        disease_count = sum(1 for item in declared_diseases if not item.is_other_disease)
+        disease_count = sum(
+            1 for item in declared_diseases if not item.is_other_disease
+        )
 
         start_date = date.today()
 

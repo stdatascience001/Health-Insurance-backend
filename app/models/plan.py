@@ -34,3 +34,6 @@ class Plan(Base):
     pricing_rules = relationship("PlanPricingRule",back_populates="plan",cascade="all, delete-orphan")
 
     premium_quotes = relationship("PremiumQuote",back_populates="plan")
+
+    family_config = relationship("PlanFamilyConfig", back_populates="plan",uselist=False, cascade="all, delete-orphan")
+    eligible_relationships = relationship("PlanEligibleRelationship",back_populates="plan", cascade="all, delete-orphan")

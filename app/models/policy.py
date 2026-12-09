@@ -38,3 +38,6 @@ class Policy(Base):
     customer = relationship("Customer")
     plan = relationship("Plan")
     diseases = relationship("PolicyDisease", back_populates="policy",cascade="all, delete-orphan")
+
+    members = relationship("PolicyMember", back_populates="policy", cascade="all, delete-orphan")
+

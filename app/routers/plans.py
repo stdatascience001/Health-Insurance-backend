@@ -9,7 +9,10 @@ from app.schemas.plan import PlanCreate
 from app.models.plan_benefit import PlanBenefit
 from app.models.plan_condition import PlanCondition
 from app.models.plan_pricing_rule import PlanPricingRule
+from app.models.plan_family_config import PlanFamilyConfig
+from app.models.plan_eligible_relationship import PlanEligibleRelationship
 from app.core.dependency import get_current_admin_or_super_admin
+
 
 router = APIRouter(prefix="/admin/plans", tags=["Plans"])
 
@@ -42,6 +45,26 @@ def create_plan(
 
         db.add(new_plan)
         db.flush()
+
+        # Create family configuration
+        if data.family_config:
+            family_config = PlanFamilyConfig(
+                plan_id=new_plan.id,
+                min_members=data.family_config.min_members,
+                max_members=data.family_config.max_members,
+                coverage_type=data.family_config.coverage_type,
+                is_active=data.family_config.is_active,
+            )
+            db.add(family_config)
+
+        # Create eligible relationships
+        for relationship_data in data.eligible_relationships:
+            eligible_relationship = PlanEligibleRelationship(
+                plan_id=new_plan.id,
+                relationship_type=relationship_data.relationship_type,
+                is_active=relationship_data.is_active,
+            )
+            db.add(eligible_relationship)
 
         # 2. Create pricing rules
         for rule in data.pricing_rules:
@@ -91,6 +114,22 @@ def create_plan(
                 "max_entry_age": new_plan.max_entry_age,
                 "duration_months": new_plan.duration_months,
                 "is_active": new_plan.is_active,
+
+                "family_config": {
+                    "min_members": new_plan.family_config.min_members,
+                    "max_members": new_plan.family_config.max_members,
+                    "coverage_type": new_plan.family_config.coverage_type,
+                    "is_active": new_plan.family_config.is_active,
+                } if new_plan.family_config else None,
+
+                "eligible_relationships": [
+                    {
+                        "id": str(item.id),
+                        "relationship_type": item.relationship_type,
+                        "is_active": item.is_active,
+                    }
+                    for item in new_plan.eligible_relationships
+                ],
             },
         }
 
@@ -108,6 +147,8 @@ def get_plans(db: Session = Depends(get_db), admin: User = Depends(get_current_a
             joinedload(Plan.pricing_rules),
             joinedload(Plan.benefits),
             joinedload(Plan.conditions),
+            joinedload(Plan.family_config),
+            joinedload(Plan.eligible_relationships)
         )
         .all()
     )
@@ -122,6 +163,8 @@ def get_available_plans(db: Session = Depends(get_db)):
             joinedload(Plan.pricing_rules),
             joinedload(Plan.benefits),
             joinedload(Plan.conditions),
+            joinedload(Plan.family_config),
+            joinedload(Plan.eligible_relationships)
         )
         .filter(Plan.is_active == True)
         .all()
@@ -138,7 +181,7 @@ def update_plan_status(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin_or_super_admin),
 ):
-    plan = db.query(Plan).options(joinedload(Plan.pricing_rules),joinedload(Plan.benefits),joinedload(Plan.conditions)).filter(Plan.id == plan_id).first()
+    plan = db.query(Plan).options(joinedload(Plan.pricing_rules),joinedload(Plan.benefits),joinedload(Plan.conditions),joinedload(Plan.family_config),joinedload(Plan.eligible_relationships)).filter(Plan.id == plan_id).first()
 
     if not plan:
         raise HTTPException(
@@ -174,7 +217,9 @@ def get_plan_by_id(
         .options(
             joinedload(Plan.pricing_rules),
             joinedload(Plan.benefits),
-            joinedload(Plan.conditions)
+            joinedload(Plan.conditions),
+            joinedload(Plan.family_config),
+            joinedload(Plan.eligible_relationships)
         )
         .filter(Plan.id == plan_id)
         .first()
@@ -196,9 +241,18 @@ def update_plan(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin_or_super_admin)
 ):
-    plan = db.query(Plan).filter(
-        Plan.id == plan_id
-    ).first()
+    plan = (
+        db.query(Plan)
+        .options(
+            joinedload(Plan.family_config),
+            joinedload(Plan.eligible_relationships),
+            joinedload(Plan.pricing_rules),
+            joinedload(Plan.benefits),
+            joinedload(Plan.conditions),
+        )
+        .filter(Plan.id == plan_id)
+        .first()
+    )
 
     if not plan:
         raise HTTPException(
@@ -225,6 +279,52 @@ def update_plan(
         plan.min_entry_age = data.min_entry_age
         plan.max_entry_age = data.max_entry_age
         plan.duration_months = data.duration_months
+        # 2. Update family configuration
+        if data.family_config:
+            if plan.family_config:
+                plan.family_config.min_members = data.family_config.min_members
+                plan.family_config.max_members = data.family_config.max_members
+                plan.family_config.coverage_type = data.family_config.coverage_type
+                plan.family_config.is_active = data.family_config.is_active
+            else:
+                plan.family_config = PlanFamilyConfig(
+                    min_members=data.family_config.min_members,
+                    max_members=data.family_config.max_members,
+                    coverage_type=data.family_config.coverage_type,
+                    is_active=data.family_config.is_active,
+                )
+        else:
+            plan.family_config = None
+
+        # 3. Update eligible relationships
+        existing_relationships = {
+            item.id: item for item in plan.eligible_relationships
+        }
+
+        updated_relationships = []
+        seen_relationship_ids = set()
+
+        for item in data.eligible_relationships:
+            if item.id:
+                relationship = existing_relationships.get(item.id)
+
+                if not relationship or item.id in seen_relationship_ids:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Invalid or duplicate eligible relationship ID."
+                    )
+
+                seen_relationship_ids.add(item.id)
+
+            else:
+                relationship = PlanEligibleRelationship(plan_id = plan.id)
+
+            relationship.relationship_type = item.relationship_type
+            relationship.is_active = item.is_active
+
+            updated_relationships.append(relationship)
+
+        plan.eligible_relationships = updated_relationships
 
         # 2. Update pricing rules
         existing_rules = {
@@ -339,8 +439,24 @@ def update_plan(
                 "min_entry_age": plan.min_entry_age,
                 "max_entry_age": plan.max_entry_age,
                 "duration_months": plan.duration_months,
-                "is_active": plan.is_active
-            }
+                "is_active": plan.is_active,
+
+                "family_config": {
+                    "min_members": plan.family_config.min_members,
+                    "max_members": plan.family_config.max_members,
+                    "coverage_type": plan.family_config.coverage_type,
+                    "is_active": plan.family_config.is_active,
+                } if plan.family_config else None,
+
+                "eligible_relationships": [
+                    {
+                        "id": str(item.id),
+                        "relationship_type": item.relationship_type,
+                        "is_active": item.is_active,
+                    }
+                    for item in plan.eligible_relationships
+                ],
+            },
         }
 
     except Exception:

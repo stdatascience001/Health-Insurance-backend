@@ -66,6 +66,12 @@ class InsuranceApplication(Base):
     pricing_rule = relationship("PlanPricingRule")
 
     #Relationship with the application_dependent
-    dependent = relationship("ApplicationDependent",back_populates="application",uselist=False,cascade="all, delete-orphan",)
+    dependents = relationship("ApplicationDependent", back_populates="application", cascade="all, delete-orphan")
+    
+    @property
+    def dependent(self):
+        """Backward compatibility for the existing individual child workflow."""
+        return self.dependents[0] if self.dependents else None
+
     diseases = relationship("PolicyDisease",back_populates="application")
     policy = relationship("Policy", back_populates="application", uselist=False)
