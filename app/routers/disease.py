@@ -10,7 +10,7 @@ from app.core.dependency import get_current_admin_or_super_admin, get_current_us
 from app.models.user import User
 from app.models.super_admin import SuperAdmin
 from app.models.disease import Disease
-from app.schemas.disease import DiseaseCreate, DiseaseResponse
+from app.schemas.disease import DiseaseCreate, DiseaseResponse, DiseaseWaitingPeriodUpdate
 
 from typing import Union
 
@@ -52,7 +52,7 @@ def create_disease(
             detail="Disease already exists.",
         )
 
-    new_disease = Disease(name=disease_name)
+    new_disease = Disease(name=disease_name, waiting_period_months=data.waiting_period_months)
 
     try:
         db.add(new_disease)
@@ -95,6 +95,36 @@ def get_disease_by_id(
 
     return disease
 
+
+# Update disease waiting period
+@router.patch("/{disease_id}/waiting-period", response_model=DiseaseResponse)
+def update_disease_waiting_period(
+    disease_id: UUID,
+    data: DiseaseWaitingPeriodUpdate,
+    db: Session = Depends(get_db),
+    admin: Union[User, SuperAdmin] = Depends(get_current_admin_or_super_admin),
+):
+    disease = db.query(Disease).filter(Disease.id == disease_id).first()
+
+    if not disease:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Disease not found.",
+        )
+
+    disease.waiting_period_months = data.waiting_period_months
+
+    try:
+        db.commit()
+        db.refresh(disease)
+        return disease
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update disease waiting period.",
+        )
 
 # Activate or deactivate a disease
 @router.patch("/{disease_id}/status", response_model=DiseaseResponse)

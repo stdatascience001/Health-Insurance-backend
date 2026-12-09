@@ -110,6 +110,7 @@ def format_application(application):
                 "name": item.disease_name,
                 "is_other_disease": item.is_other_disease,
                 "other_disease_description": item.other_disease_description,
+                "waiting_period_months": item.waiting_period_months,
             }
             for item in (
                 application.policy.diseases
@@ -322,6 +323,7 @@ def create_application(
                 disease_id=disease.id,
                 disease_name=disease.name,
                 premium_increase_percentage=Decimal("2.00"),
+                waiting_period_months=disease.waiting_period_months
             )
         )
     if data.other_disease_description:

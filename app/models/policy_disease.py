@@ -1,7 +1,7 @@
 
 import uuid
 
-from sqlalchemy import (Column,String,DateTime,ForeignKey,Numeric,Boolean)
+from sqlalchemy import (Column,String,DateTime,ForeignKey,Numeric,Boolean, Integer)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -19,6 +19,7 @@ class PolicyDisease(Base):
     other_disease_description = Column(String(500),nullable=True,)
     is_other_disease = Column(Boolean,nullable=False,default=False,server_default="false",)
     premium_increase_percentage = Column(Numeric(5, 2),nullable=False,default=2.00,)
+    waiting_period_months = Column(Integer, nullable=False, default=36, server_default="36")
     disease_id = Column(UUID(as_uuid=True), ForeignKey("diseases.id"), nullable=True)
     application_id = Column(UUID(as_uuid=True), ForeignKey("insurance_applications.id"), nullable=True)
     created_at = Column(DateTime(timezone=True),server_default=func.now(),)
