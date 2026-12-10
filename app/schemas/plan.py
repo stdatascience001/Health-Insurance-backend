@@ -57,7 +57,14 @@ class PlanFamilyConfigCreate(BaseModel):
 class PlanEligibleRelationshipCreate(BaseModel):
     id:UUID | None = None
     relationship_type: str = Field(min_length=2, max_length=50)
+    min_age: int = Field(ge=0)
+    max_age: int = Field(ge=0)
     is_active: bool = True
+    @model_validator(mode="after")
+    def validate_age_range(self):
+        if self.max_age < self.min_age:
+            raise ValueError("Max age must be greatar than or equal to minimum age.")
+        return self
 
 class PlanCreate(BaseModel):
     name: str = Field(min_length=3, max_length=100)

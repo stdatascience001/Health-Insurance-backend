@@ -63,6 +63,8 @@ def create_plan(
                 plan_id=new_plan.id,
                 relationship_type=relationship_data.relationship_type,
                 is_active=relationship_data.is_active,
+                min_age=relationship_data.min_age,
+                max_age=relationship_data.max_age
             )
             db.add(eligible_relationship)
 
@@ -127,6 +129,8 @@ def create_plan(
                         "id": str(item.id),
                         "relationship_type": item.relationship_type,
                         "is_active": item.is_active,
+                        "min_age": item.min_age,
+                        "max_age": item.max_age
                     }
                     for item in new_plan.eligible_relationships
                 ],
@@ -181,8 +185,17 @@ def update_plan_status(
     db: Session = Depends(get_db),
     admin: User = Depends(get_current_admin_or_super_admin),
 ):
-    plan = db.query(Plan).options(joinedload(Plan.pricing_rules),joinedload(Plan.benefits),joinedload(Plan.conditions),joinedload(Plan.family_config),joinedload(Plan.eligible_relationships)).filter(Plan.id == plan_id).first()
-
+    plan = (
+        db.query(Plan)
+        .options(
+        joinedload(Plan.pricing_rules),
+        joinedload(Plan.benefits),
+        joinedload(Plan.conditions),
+        joinedload(Plan.family_config),
+        joinedload(Plan.eligible_relationships))
+        .filter(Plan.id == plan_id)
+        .first()
+    )
     if not plan:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found."
@@ -321,6 +334,8 @@ def update_plan(
 
             relationship.relationship_type = item.relationship_type
             relationship.is_active = item.is_active
+            relationship.min_age = item.min_age
+            relationship.max_age = item.max_age
 
             updated_relationships.append(relationship)
 
@@ -453,6 +468,8 @@ def update_plan(
                         "id": str(item.id),
                         "relationship_type": item.relationship_type,
                         "is_active": item.is_active,
+                        "min_age": item.min_age,
+                        "max_age": item.max_age,
                     }
                     for item in plan.eligible_relationships
                 ],

@@ -6,7 +6,7 @@ from sqlalchemy.orm import relationship
 
 from app.database.connection import Base
 
-
+    
 class PlanPricingRule(Base):
     __tablename__ = "plan_pricing_rules"
 
@@ -16,7 +16,7 @@ class PlanPricingRule(Base):
 
     min_age = Column(Integer, nullable=False)
     max_age = Column(Integer, nullable=False)
-
+   
     coverage_amount = Column(Numeric(12, 2), nullable=False)
     duration_months = Column(Integer, nullable=False)
 

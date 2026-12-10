@@ -156,35 +156,91 @@ def create_application(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Insurance plan not found or inactive.",
         )
-    
+
     # Identify whether this is a Family or Individual plan
-    is_family_plan = plan.plan_type.strip().lower() == "family"     
+    is_family_plan = plan.plan_type.strip().lower() == "family"
 
     # If this is a Family Insurance plan and the applicant has also provided a child through the old Individual Insurance child-dependent field, reject the request.
-    if is_family_plan and data.child_dependent:     
+    if is_family_plan and data.child_dependent:
         raise HTTPException(
             status_code=400,
             detail="Use family members when applying for a Family Insurance plan.",
         )
-    
-    #This will prevent adding multiple family members to the individual plan.
-    if not is_family_plan and data.family_members:   
+
+    # This will prevent adding multiple family members to the individual plan.
+    if not is_family_plan and data.family_members:
         raise HTTPException(
             status_code=400,
-            details="Family members can only be added to a Family Insurance plan."
+            detail="Family members can only be added to a Family Insurance plan.",
         )
-    #The Family Plan should include at least one family member. 
+    # The Family Plan should include at least one family member.
     if is_family_plan and not data.family_members:
         raise HTTPException(
-            status_code = 400,
-            details="At least one additional family member is required."
+            status_code=400, detail="At least one additional family member is required."
         )
     # minimum and maximum number of family members configured for the selected Family Insurance plan.
     if is_family_plan:
         family_config = plan.family_config
-        
 
-    
+        if not family_config or not family_config.is_active:
+            raise HTTPException(
+                status_code=400,
+                detail="Family configuration is not available for this plan.",
+            )
+        member_count = len(data.family_members)
+
+        if member_count < family_config.min_members:
+            raise HTTPException(
+                status_code=400,
+                detail=f"At least {family_config.min_members} family members are required.",
+            )
+        if member_count > family_config.max_members:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Maximum {family_config.max_members} family are allowed.",
+            )
+    # customers can only add family members whose relationships are permitted by the admin for the selected insurance plan.
+    if is_family_plan:
+        eligible_relationships = {
+            item.relationship_type.strip().lower(): item
+            for item in plan.eligible_relationships
+            if item.is_active
+        }
+        for member in data.family_members:
+            relationship_type = member.relationship_type.strip().lower()
+
+            eligible_relationship = eligible_relationships.get(relationship_type)
+
+            if not eligible_relationship:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Relationship '{member.relationship_type}' is not allowed in this insurance plan.",  # checks that is this relationship is allowed in this insurance plan.
+                )
+            # Calculate the member current age
+            member_age = calculate_age(member.date_of_birth)
+
+            if (
+                eligible_relationship.min_age is None
+                or eligible_relationship.max_age is None
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Age limits are not configured for '{member.relationship_type}'.",
+                )
+            if not (
+                eligible_relationship.min_age
+                <= member_age
+                <= eligible_relationship.max_age
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{member.relationship_type} age ({member_age}) must be between "
+                        f"{eligible_relationship.min_age} and "
+                        f"{eligible_relationship.max_age} years."
+                    ),
+                )
+
     # Calculate customer's age
     customer_age = calculate_age(data.date_of_birth)
 
