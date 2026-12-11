@@ -34,6 +34,7 @@ from app.service.policy_diseases import (
 
 from app.core.dependency import get_current_user, get_current_admin_or_super_admin
 from app.models.application_dependent import ApplicationDependent
+from app.models.application_family_member import ApplicationFamilyMember
 
 router = APIRouter(prefix="/applications", tags=["Insurance Applications"])
 
@@ -43,7 +44,6 @@ def calculate_age(date_of_birth: date) -> int:
     return relativedelta(today, date_of_birth).years
 
 
-# Helper function to format application response.
 # The format_application() function is used to convert an Insurance Application database object into a Python dictionary that can be returned as an API response (JSON).
 def format_application(application):
     # For approved applications, use policy values. For pending, use application values.
@@ -57,9 +57,9 @@ def format_application(application):
         premium_amount = application.policy.premium_amount
     else:
         # Pending application - calculate disease premium for display
-        disease_count = sum(
-            1 for item in application.diseases if not item.is_other_disease
-        )
+        disease_count = len(application.diseases)
+
+        # Calculate total disease premium
         disease_premium = calculate_disease_premium(
             application.primary_premium,
             disease_count,
@@ -108,6 +108,26 @@ def format_application(application):
             if application.dependent
             else None
         ),
+        "family_members": [
+            {
+                "id": str(member.id),
+                "full_name": member.full_name,
+                "date_of_birth": member.date_of_birth.isoformat(),
+                "gender": member.gender,
+                "relationship_type": member.relationship_type,
+                "diseases": [
+                    {
+                        "id": str(disease.disease_id) if disease.disease_id else None,
+                        "name": disease.disease_name,
+                        "is_other_disease": disease.is_other_disease,
+                        "other_disease_description": disease.other_disease_description,
+                        "waiting_period_months": disease.waiting_period_months,
+                    }
+                    for disease in member.policy_diseases
+                ],
+            }
+            for member in application.family_members
+        ],
         "diseases": [
             {
                 "id": str(item.disease_id) if item.disease_id else None,
@@ -367,6 +387,17 @@ def create_application(
     # Create application using the matched pricing rule
     # Calculate disease premium for configured diseases
     disease_count = len(selected_diseases)
+    # Include the primary applicant's other disease
+    if data.other_disease_description:
+        disease_count += 1
+
+    # Count disease decleared by all family members
+    for member in data.family_members:
+        disease_count += len(member.disease_ids)
+        if member.other_disease_description:
+            disease_count += 1
+    # Calculate total disease premium
+
     disease_premium = calculate_disease_premium(
         Decimal(str(pricing_rule.premium_amount)),
         disease_count,
@@ -394,6 +425,69 @@ def create_application(
         coverage_amount=pricing_rule.coverage_amount,
         status="pending",
     )
+
+    # Attach family member and their disease decleration
+    if is_family_plan:
+        for member_data in data.family_members:
+
+            family_member = ApplicationFamilyMember(
+                full_name=member_data.full_name,
+                date_of_birth=member_data.date_of_birth,
+                gender=member_data.gender,
+                relationship_type=member_data.relationship_type,
+            )
+
+            # create an empty list to store the diseases selected by the current family member.
+            member_diseases = []
+
+            # checks whether the current family member has selected any diseases.
+            if member_data.disease_ids:
+                if len(member_data.disease_ids) != len(set(member_data.disease_ids)):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Duplicate diseases are not allowed for {member_data.full_name}.",
+                    )
+
+                member_diseases = (
+                    db.query(Disease)
+                    .filter(
+                        Disease.id.in_(
+                            member_data.disease_ids
+                        ),  # The disease ID must match one of the IDs received from the frontend.
+                        Disease.is_active == True,  # The disease must be active
+                    )
+                    .all()
+                )
+                if len(member_diseases) != len(member_data.disease_ids):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"One or more selected diseases are invalid or inactive for {member_data.full_name}.",
+                    )
+            # Attach diseases to this family member
+            for disease in member_diseases:
+                family_member.policy_diseases.append(
+                    PolicyDisease(
+                        application_id=application.id,
+                        disease_id=disease.id,
+                        disease_name=disease.name,
+                        premium_increase_percentage=Decimal("2.00"),
+                        waiting_period_months=disease.waiting_period_months,
+                    )
+                )
+            # Attach other disease description if provided
+            if member_data.other_disease_description:
+                family_member.policy_diseases.append(
+                    PolicyDisease(
+                        application_id=application.id,
+                        disease_name="Other",
+                        disease_id=None,
+                        other_disease_description=member_data.other_disease_description,
+                        is_other_disease=True,
+                        premium_increase_percentage=Decimal("2.00"),
+                    )
+                )
+
+            application.family_members.append(family_member)
 
     # Attach child dependent if provided
     if data.child_dependent:
@@ -423,11 +517,18 @@ def create_application(
                 disease_id=None,
                 other_disease_description=data.other_disease_description,
                 is_other_disease=True,
-                premium_increase_percentage=Decimal("0.00"),
+                premium_increase_percentage=Decimal("2.00"),
             )
         )
     try:
         db.add(application)
+        # Generate application ID before assigning it to family diseases
+        db.flush()
+        # Assign application_id to all family member disease records
+        for member in application.family_members:
+            for disease in member.policy_diseases:
+                disease.application_id = application.id
+
         db.commit()
         db.refresh(application)
 
@@ -602,9 +703,7 @@ def review_application(
 
         # Store disease records before transferring them
         declared_diseases = list(application.diseases)
-        disease_count = sum(
-            1 for item in declared_diseases if not item.is_other_disease
-        )
+        disease_count = len(declared_diseases)
 
         start_date = date.today()
 

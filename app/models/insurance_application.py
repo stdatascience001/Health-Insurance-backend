@@ -67,6 +67,7 @@ class InsuranceApplication(Base):
 
     #Relationship with the application_dependent
     dependents = relationship("ApplicationDependent", back_populates="application", cascade="all, delete-orphan")
+    family_members = relationship("ApplicationFamilyMember", back_populates="application", cascade="all, delete-orphan")
     
     @property
     def dependent(self):

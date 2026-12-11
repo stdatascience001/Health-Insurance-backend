@@ -19,3 +19,4 @@ from app.models.disease import Disease
 from app.models.plan_family_config import PlanFamilyConfig
 from app.models.plan_eligible_relationship import PlanEligibleRelationship
 from app.models.policy_member import PolicyMember
+from app.models.application_family_member import ApplicationFamilyMember

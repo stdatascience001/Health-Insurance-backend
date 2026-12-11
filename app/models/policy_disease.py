@@ -32,7 +32,8 @@ class PolicyDisease(Base):
     disease = relationship("Disease", back_populates="policy_diseases")
 
     application_dependent_id = Column( UUID(as_uuid=True), ForeignKey("application_dependents.id"), nullable=True)
-    
+    family_member_id = Column(UUID(as_uuid=True), ForeignKey("application_family_members.id", ondelete="CASCADE"), nullable=True)
+    application_family_member = relationship("ApplicationFamilyMember", back_populates="policy_diseases")
     application_dependent = relationship("ApplicationDependent", back_populates="policy_diseases")
 
     

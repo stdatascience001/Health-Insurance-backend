@@ -1,6 +1,4 @@
-
 from decimal import Decimal
-
 from app.models.policy import Policy
 
 

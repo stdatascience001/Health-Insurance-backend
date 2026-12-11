@@ -31,3 +31,4 @@ class ApplicationFamilyMember(Base):
 
     #Relationship 
     application = relationship("InsuranceApplication", back_populates="family_members")
+    policy_diseases = relationship("PolicyDisease", back_populates="application_family_member", cascade="all, delete-orphan")
