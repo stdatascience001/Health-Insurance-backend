@@ -59,6 +59,60 @@ def get_all_customers(
 
     return customers
 
+#Get the statstics of the customer
+@router.get("/{customer_id}/overview")
+def get_customer_overview(
+    customer_id: UUID,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_current_admin_or_super_admin)
+):
+    #First check whether the customer exists
+    customer = (
+        db.query(Customer)
+        .filter(Customer.id == customer_id, Customer.is_deleted == False)
+        .first()
+    )
+    if not customer:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer not found."
+        )
+    # Total applications submitted
+    total_applications = db.query(
+        func.count(InsuranceApplication.id)
+    ).filter(
+        InsuranceApplication.customer_id == customer_id
+    ).scalar()
+
+    # Total policies issued
+    total_policies = db.query(
+        func.count(Policy.id)
+    ).filter(
+        Policy.customer_id == customer_id
+    ).scalar()
+
+    # Total distinct plans purchased
+    total_plans_purchased = db.query(
+        func.count(func.distinct(Policy.plan_id))
+    ).filter(
+        Policy.customer_id == customer_id
+    ).scalar()
+
+    # Total active policies
+    active_policies = db.query(
+        func.count(Policy.id)
+    ).filter(
+        Policy.customer_id == customer_id,
+        Policy.status == "active"
+    ).scalar()
+
+    return {
+        "customer_id": str(customer.id),
+        "total_applications": total_applications,
+        "total_policies": total_policies,
+        "total_plans_purchased": total_plans_purchased,
+        "active_policies": active_policies
+    }
 
 # Delete the customers
 @router.delete("/customers/{customer_id}")
@@ -91,8 +145,6 @@ def delete_customer(
 
 
 # Individual customer details view
-
-
 @router.get("/customers/{customer_id}")
 def get_customer_by_id(
     customer_id: UUID,

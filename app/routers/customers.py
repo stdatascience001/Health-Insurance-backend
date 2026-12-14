@@ -1,3 +1,5 @@
+from uuid import UUID
+from sqlalchemy import func
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -6,6 +8,8 @@ from app.database.connection import get_db
 from app.models.customer import Customer
 from app.models.user import User
 from app.schemas.customer import CustomerCreate, CustomerResponse
+from app.models.insurance_application import InsuranceApplication
+from app.models.policy import Policy
 from app.core.dependency import get_current_admin_or_super_admin
 
 router = APIRouter(prefix="/customers", tags=["Customers"])
