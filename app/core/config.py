@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
+    GOOGLE_CLIENT_ID: str
+
     #Microsoft Enter ID settings
     # MICROSOFT_ADMIN_EMAIL: str = ""
     # INITIAL_SUPER_ADMIN_ROLE: str = "super_admin"

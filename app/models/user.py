@@ -10,7 +10,8 @@ class User(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     email = Column(String(150), unique=True, nullable=False)
-    password_hash = Column(String(255),nullable=False)
+    password_hash = Column(String(255),nullable=True)
+    google_sub = Column(String(255), unique=True, nullable=True)
     role = Column(String(20), nullable=False, default= "customer")
     is_active = Column(Boolean, default=True, nullable=False)
     is_verified = Column(Boolean, default=False, nullable=False)

@@ -3,6 +3,7 @@ import uuid
 from typing import Union
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
+
 # from fastapi.responses import RedirectResponse
 
 from sqlalchemy.orm import Session
@@ -32,7 +33,7 @@ from app.models.customer import Customer
 from app.schemas.auth import RegisterRequest, RegisterResponse
 from app.schemas.customer import CustomerUpdate
 from app.core.security import hash_password
-from app.schemas.auth import LoginRequest, LoginResponse
+from app.schemas.auth import LoginRequest, LoginResponse, GoogleLoginRequest
 from app.core.security import verify_password, create_access_token
 from app.core.dependency import (
     get_current_user,
@@ -44,7 +45,10 @@ from app.core.dependency import (
 from app.models.super_admin_login_challenge import SuperAdminLoginChallenge
 from app.core.security import create_mfa_challenge_token
 
+from app.core.google_auth import verify_google_token
+
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
 
 # 1. Register Endpoint-----------------
 @router.post(
@@ -97,6 +101,7 @@ def register_user(data: RegisterRequest, db: Session = Depends(get_db)):
 
 # 2. Login Endpoint --------------------
 
+
 # Unified Login Endpoint: Customer, Admin, and Super Admin
 @router.post(
     "/login",
@@ -106,11 +111,7 @@ def login_user(data: LoginRequest, db: Session = Depends(get_db)):
     email = str(data.email).strip().lower()
 
     # 1. Check whether the email belongs to a Super Admin
-    super_admin = (
-        db.query(SuperAdmin)
-        .filter(SuperAdmin.email == email)
-        .first()
-    )
+    super_admin = db.query(SuperAdmin).filter(SuperAdmin.email == email).first()
 
     if super_admin:
         if not super_admin.is_active:
@@ -169,6 +170,7 @@ def login_user(data: LoginRequest, db: Session = Depends(get_db)):
         not user
         or user.is_deleted
         or not user.is_active
+        or not user.password_hash
         or not verify_password(data.password, user.password_hash)
     ):
         raise HTTPException(
@@ -183,6 +185,158 @@ def login_user(data: LoginRequest, db: Session = Depends(get_db)):
     )
 
     return LoginResponse(access_token=access_token)
+
+
+# Google login Endpoint
+@router.post("/google", response_model=LoginResponse)
+def google_login(
+    data: GoogleLoginRequest,
+    db: Session = Depends(get_db),
+):
+    # 1. Verify the google id token
+    google_info = verify_google_token(data.credential)
+
+    if not google_info:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid google authentication token.",
+        )
+
+    # 2. Extract google account information
+    google_subject = google_info.get("sub")
+    email = google_info.get("email", "").strip().lower()
+    full_name = google_info.get("name")
+    email_verified = google_info.get("email_verified", False)
+
+    if not google_subject or not email or not email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account information is incomplete or unverified.",
+        )
+
+    # 3. Check whether this Google account already exists
+    user = db.query(User).filter(User.google_sub == google_subject).first()
+    if user:
+        # Verify that the Google email matches the linked account
+        if user.email.strip().lower() != email:
+            raise HTTPException(
+                status=status.HTTP_403_FORBIDDEN,
+                detail="Google account information doesn't match.",
+            )
+        if user.is_deleted or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This account is inactive.",
+            )
+
+        if user.role != "customer":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Google login is available only for customer accounts.",
+            )
+
+        if not user.customer or user.customer.is_deleted:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Customer profile not found or inactive.",
+            )
+
+    else:
+        # 4. Check whether an account with this email already exists
+        existing_user = db.query(User).filter(
+            User.email == email
+        ).first()
+
+        if existing_user:
+            # Check whether the existing account is active
+            if existing_user.is_deleted or not existing_user.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This account is inactive.",
+                )
+
+            # Google login is only for customers
+            if existing_user.role != "customer":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Google login is available only for customer accounts.",
+                )
+
+            if not existing_user.customer or existing_user.customer.is_deleted:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Customer profile not found or inactive.",
+                )
+
+            # Link Google account to the existing user
+            existing_user.google_sub = google_subject
+
+            db.commit()
+            db.refresh(existing_user)
+
+            user = existing_user
+
+        else:
+            # 5. Check whether a customer record already exists
+            existing_customer = db.query(Customer).filter(
+                Customer.email == email
+            ).first()
+            # 6. Create a new customer account
+            new_user = User(
+                email=email,
+                google_sub=google_subject,
+                password_hash=None,
+                role="customer",
+            )
+            try:
+                db.add(new_user)
+                db.flush()
+
+                if existing_customer:
+                    # Connect the existing customer profile to the new user
+                    existing_customer.user_id = new_user.id
+                    existing_customer.full_name = (
+                        existing_customer.full_name or full_name or email.split("@")[0]
+                    )
+
+                else:
+                    # Create a new customer profile
+                    new_customer = Customer(
+                        user_id=new_user.id,
+                        full_name=full_name or email.split("@")[0],
+                        email=email,
+                        phone=None,
+                    )
+
+                    db.add(new_customer)
+
+                db.commit()
+                db.refresh(new_user)
+
+                user = new_user
+
+            except IntegrityError:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this Google account or email already exists.",
+                )
+
+            except Exception:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Unable to create Google customer account.",
+                )
+
+    # 6. Generate JWT access token
+    access_token = create_access_token(
+        user_id=user.id,
+        role=user.role,
+    )
+
+    return LoginResponse(access_token=access_token)
+
 
 # For the current logged in user...
 @router.get("/me")
@@ -542,7 +696,9 @@ def verify_super_admin_mfa_setup(
         "token_type": "bearer",
     }
 
+
 # Super Admin: Verify Authenticator during subsequent logins
+
 
 # Super Admin: Verify Authenticator during subsequent logins
 @router.post(
@@ -604,6 +760,7 @@ def verify_super_admin_mfa(
         access_token=access_token,
         token_type="bearer",
     )
+
 
 # @router.post(
 #     "/super-admin/login",

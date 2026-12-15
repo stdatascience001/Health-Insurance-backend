@@ -24,6 +24,10 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str
 
+#Google Login Schema
+class GoogleLoginRequest(BaseModel):
+    credential: str
+
 class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"

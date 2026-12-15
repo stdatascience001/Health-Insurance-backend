@@ -12,7 +12,6 @@ password_hasher = PasswordHasher(
     salt_len=16,  # Length of the random salt, in bytes.
 )
 
-
 # converting the normal password into the hash password....
 def hash_password(password: str) -> str:
     # Converting the plain-text password into an Argon2 hash.
