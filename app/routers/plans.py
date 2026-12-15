@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, HTTPException, status, Body, Request
 from sqlalchemy.orm import Session, joinedload
 from uuid import UUID
 
@@ -160,7 +160,14 @@ def get_plans(db: Session = Depends(get_db), admin: User = Depends(get_current_a
 
 # Customer: Get available plans
 @router.get("/available/plans")
-def get_available_plans(db: Session = Depends(get_db)):
+def get_available_plans(request: Request, db: Session = Depends(get_db)):
+    # the url can't be directly opened on the broweser
+    accept_header = request.headers.get("accept", "").lower()     #this accepts the incoming Accept request headers.
+    if "text/html" in accept_header:                              #if request starts with text/html
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid Origin or Referer"
+        )
     plans = (
         db.query(Plan)
         .options(
