@@ -52,7 +52,7 @@ def get_current_user(
 
     user = db.query(User).filter(User.id == user_id).first()
 
-    if user is None or user.is_deleted or not user.is_active:
+    if user is None or user.is_deleted or not user.is_active or user.is_banned:
         raise credentials_exception
     return user
 # for the admininstartor
@@ -205,6 +205,7 @@ def get_current_admin_or_super_admin(
             admin is None
             or admin.is_deleted
             or not admin.is_active
+            or admin.is_banned
             or admin.role != "admin"
         ):
             raise credentials_exception
@@ -270,6 +271,7 @@ def get_current_account(
             user is None
             or user.is_deleted
             or not user.is_active
+            or user.is_banned
             or user.role != role
         ):
             raise credentials_exception

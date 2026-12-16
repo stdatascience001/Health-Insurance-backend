@@ -4,6 +4,12 @@ from sqlalchemy import func
 from fastapi import APIRouter, Depends, HTTPException, status
 from uuid import UUID
 
+from sqlalchemy import desc
+from app.models.login_activity import LoginActivity
+from app.schemas.login_activity import LoginActivityResponse
+from app.service.device_info_service import get_device_info
+
+
 from app.database.connection import get_db
 from app.core.dependency import get_current_admin_or_super_admin
 from app.models.user import User
@@ -301,3 +307,42 @@ def create_plan(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create insurance plan.",
         )
+
+# Login activities
+@router.get("/login-activities",response_model=list[LoginActivityResponse],)
+def get_login_activities(
+    db: Session = Depends(get_db),
+    current_super_admin: SuperAdmin = Depends(get_current_admin_or_super_admin),
+):
+    activities = (
+        db.query(LoginActivity)
+        .order_by(desc(LoginActivity.created_at))   
+        .limit(100)
+        .all()
+    )
+
+    results = []
+
+    for activity in activities:
+        device_info = get_device_info(activity.user_agent)
+
+        activity_data = {
+            "id": activity.id,
+            "user_id": activity.user_id,
+            "super_admin_id": activity.super_admin_id,
+            "email": activity.email,
+            "auth_method": activity.auth_method,
+            "status": activity.status,
+            "failure_reason": activity.failure_reason,
+            "ip_address": activity.ip_address,
+            "user_agent": activity.user_agent,
+            "browser": device_info["browser"],
+            "browser_version": device_info["browser_version"],
+            "os": device_info["os"],
+            "device": device_info["device"],
+            "is_suspicious": activity.is_suspicious,
+            "suspicious_reason": activity.suspicious_reason,
+            "created_at": activity.created_at,
+        }
+        results.append(LoginActivityResponse(**activity_data))   #Here we are unpacking the dictionary: takes all dictionary keys and values and passes them individually into the schema.
+        return results

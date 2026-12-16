@@ -2,10 +2,10 @@
 import uuid
 from typing import Union
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from sqlalchemy import func
 
 # from fastapi.responses import RedirectResponse
-
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -46,6 +46,13 @@ from app.models.super_admin_login_challenge import SuperAdminLoginChallenge
 from app.core.security import create_mfa_challenge_token
 
 from app.core.google_auth import verify_google_token
+from app.service.login_activity_services import log_login_activity
+
+from app.service.login_attempt_service import (
+    check_login_lockout,
+    record_failed_login,
+    reset_login_attempts,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -99,19 +106,26 @@ def register_user(data: RegisterRequest, db: Session = Depends(get_db)):
         raise
 
 
-# 2. Login Endpoint --------------------
-
-
+# 2. Login Endpoint
 # Unified Login Endpoint: Customer, Admin, and Super Admin
 @router.post(
     "/login",
     response_model=Union[SuperAdminLoginChallengeResponse, LoginResponse],
 )
-def login_user(data: LoginRequest, db: Session = Depends(get_db)):
+def login_user(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     email = str(data.email).strip().lower()
+    remaining_seconds = check_login_lockout(email, request)
+
+    if remaining_seconds > 0:
+        remaining_minutes = (remaining_seconds + 59) // 60
+
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many incorrect attempts. Try again in {remaining_minutes} minute(s).",
+        )
 
     # 1. Check whether the email belongs to a Super Admin
-    super_admin = db.query(SuperAdmin).filter(SuperAdmin.email == email).first()
+    super_admin = db.query(SuperAdmin).filter(func.lower(func.trim(SuperAdmin.email)) == email).first()
 
     if super_admin:
         if not super_admin.is_active:
@@ -121,11 +135,26 @@ def login_user(data: LoginRequest, db: Session = Depends(get_db)):
             )
 
         if not verify_password(data.password, super_admin.password_hash):
+            lockout_minutes = record_failed_login(email, request)
+            if lockout_minutes:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"Too many incorrect attempts. Login blocked for {lockout_minutes} minutes.",
+                )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password.",
             )
 
+        log_login_activity(
+            db=db,
+            email=email,
+            auth_method="password",
+            status="success",
+            request=request,
+            super_admin_id=super_admin.id,
+        )
+        
         # 2. Create the MFA challenge
         challenge_id = uuid.uuid4()
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
@@ -165,18 +194,48 @@ def login_user(data: LoginRequest, db: Session = Depends(get_db)):
 
     # 4. If not a Super Admin, check Customer/Admin credentials
     user = db.query(User).filter(User.email == email).first()
+    if user and user.is_banned:
+        log_login_activity(
+            db=db,
+            email=email,
+            auth_method="password",
+            status="failed",
+            request=request,
+            user_id=user.id,
+            failure_reason="Account is banned",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been banned. Please contact support.",
+        )
 
-    if (
-        not user
-        or user.is_deleted
-        or not user.is_active
-        or not user.password_hash
-        or not verify_password(data.password, user.password_hash)
-    ):
+    if not user or user.is_deleted or not user.is_active or not user.password_hash:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
+    if not verify_password(data.password, user.password_hash):
+        lockout_minutes = record_failed_login(email, request)
+
+        if lockout_minutes:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many incorrect attempts. Login blocked for {lockout_minutes} minutes.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+    reset_login_attempts(email, request)
+    
+    log_login_activity(
+        db=db,
+        email=email,
+        auth_method="password",
+        status="success",
+        request=request,
+        user_id=user.id,
+    )
 
     # 5. Generate the normal access token
     access_token = create_access_token(
@@ -223,6 +282,12 @@ def google_login(
                 status=status.HTTP_403_FORBIDDEN,
                 detail="Google account information doesn't match.",
             )
+        if user.is_banned:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account has been banned. Please Contact support.",
+            )
+
         if user.is_deleted or not user.is_active:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -243,9 +308,13 @@ def google_login(
 
     else:
         # 4. Check whether an account with this email already exists
-        existing_user = db.query(User).filter(
-            User.email == email
-        ).first()
+        existing_user = db.query(User).filter(User.email == email).first()
+
+        if existing_user.is_banned:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account has been banned. Please contact support.",
+            )
 
         if existing_user:
             # Check whether the existing account is active
@@ -278,9 +347,9 @@ def google_login(
 
         else:
             # 5. Check whether a customer record already exists
-            existing_customer = db.query(Customer).filter(
-                Customer.email == email
-            ).first()
+            existing_customer = (
+                db.query(Customer).filter(Customer.email == email).first()
+            )
             # 6. Create a new customer account
             new_user = User(
                 email=email,
