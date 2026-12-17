@@ -46,8 +46,6 @@ try:
     db.add(super_admin)
     db.commit()
 
-    print("Super Admin account created successfully.")
-
 except Exception:
     db.rollback()
     raise

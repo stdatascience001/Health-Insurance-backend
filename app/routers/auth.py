@@ -1,10 +1,11 @@
 # import hmac
 import uuid
+from uuid import UUID
 from typing import Union
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy import func
-
+from datetime import datetime, timezone
 # from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -42,16 +43,22 @@ from app.core.dependency import (
     get_super_admin_mfa_challenge,
 )
 
+from app.core.dependency import get_current_admin_or_super_admin
 from app.models.super_admin_login_challenge import SuperAdminLoginChallenge
 from app.core.security import create_mfa_challenge_token
 
 from app.core.google_auth import verify_google_token
 from app.service.login_activity_services import log_login_activity
 
-from app.service.login_attempt_service import (
+from app.service.rate_limit_service import (
     check_login_lockout,
     record_failed_login,
     reset_login_attempts,
+)
+from app.models.ban_accounts import AccountSecurityAction
+from app.schemas.ban_account_schema import (
+    AccountBanRequest,
+    AccountSecurityActionResponse,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -119,16 +126,41 @@ def login_user(data: LoginRequest, request: Request, db: Session = Depends(get_d
     if remaining_seconds > 0:
         remaining_minutes = (remaining_seconds + 59) // 60
 
+        log_login_activity(
+            db=db,
+            email=email,
+            auth_method="password",
+            status="failed",
+            request=request,
+            failure_reason="Too many incorrect attempts (rate-limited lockout)",
+            is_suspicious=True,
+            suspicious_reason="Login attempt during active lockout",
+        )
+
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Too many incorrect attempts. Try again in {remaining_minutes} minute(s).",
+            headers={"Retry-After": str(remaining_seconds)},
         )
 
     # 1. Check whether the email belongs to a Super Admin
-    super_admin = db.query(SuperAdmin).filter(func.lower(func.trim(SuperAdmin.email)) == email).first()
+    super_admin = (
+        db.query(SuperAdmin)
+        .filter(func.lower(func.trim(SuperAdmin.email)) == email)
+        .first()
+    )
 
     if super_admin:
         if not super_admin.is_active:
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="password",
+                status="failed",
+                request=request,
+                super_admin_id=super_admin.id,
+                failure_reason="Super Admin account is inactive",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This Super Admin account is inactive.",
@@ -136,15 +168,32 @@ def login_user(data: LoginRequest, request: Request, db: Session = Depends(get_d
 
         if not verify_password(data.password, super_admin.password_hash):
             lockout_minutes = record_failed_login(email, request)
+
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="password",
+                status="failed",
+                request=request,
+                super_admin_id=super_admin.id,
+                failure_reason="Invalid Password",
+                is_suspicious=bool(lockout_minutes),
+                suspicious_reason=(
+                    "Repeated failed login attempts" if lockout_minutes else None
+                ),
+            )
             if lockout_minutes:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=f"Too many incorrect attempts. Login blocked for {lockout_minutes} minutes.",
+                    headers={"Retry-After": str(lockout_minutes * 60)},
                 )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password.",
             )
+        # Password verified successfully. Reset failed login attempts.
+        reset_login_attempts(email, request)
 
         log_login_activity(
             db=db,
@@ -154,7 +203,7 @@ def login_user(data: LoginRequest, request: Request, db: Session = Depends(get_d
             request=request,
             super_admin_id=super_admin.id,
         )
-        
+
         # 2. Create the MFA challenge
         challenge_id = uuid.uuid4()
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
@@ -210,24 +259,70 @@ def login_user(data: LoginRequest, request: Request, db: Session = Depends(get_d
         )
 
     if not user or user.is_deleted or not user.is_active or not user.password_hash:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password.",
-        )
-    if not verify_password(data.password, user.password_hash):
         lockout_minutes = record_failed_login(email, request)
+        if not user:
+            failure_reason = "Invalid email or password"
+        elif user.is_deleted:
+            failure_reason = "Account is deleted"
+        elif not user.is_active:
+            failure_reason = "Account is inactive"
+        else:
+            failure_reason = "Password login not configured for this account"
 
-        if lockout_minutes:
+        log_login_activity(
+            db=db,
+            email=email,
+            auth_method="password",
+            status="failed",
+            request=request,
+            user_id=user.id if user else None,
+            failure_reason=failure_reason,
+            is_suspicious=bool(lockout_minutes),
+            suspicious_reason=(
+                "Repeated failed login attempts" if lockout_minutes else None
+            ),
+        )
+        # If the email is also wrong then failed attempt recorded
+        if lockout_minutes > 0:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=f"Too many incorrect attempts. Login blocked for {lockout_minutes} minutes.",
+                headers={"Retry-After": str(lockout_minutes * 60)},
             )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
-    reset_login_attempts(email, request)
     
+    if not verify_password(data.password, user.password_hash):
+        lockout_minutes = record_failed_login(email, request)
+
+        log_login_activity(
+            db=db,
+            email=email,
+            auth_method="password",
+            status="failed",
+            request=request,
+            user_id=user.id,
+            failure_reason="Invalid Password",
+            is_suspicious=bool(lockout_minutes),
+            suspicious_reason=(
+                "Repeated failed login attempts" if lockout_minutes else None
+            ),
+        )
+
+        if lockout_minutes:
+            raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many incorrect attempts. Login blocked for {lockout_minutes} minutes.",
+            headers={"Retry-After": str(lockout_minutes * 60)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+    reset_login_attempts(email, request)
+
     log_login_activity(
         db=db,
         email=email,
@@ -250,6 +345,7 @@ def login_user(data: LoginRequest, request: Request, db: Session = Depends(get_d
 @router.post("/google", response_model=LoginResponse)
 def google_login(
     data: GoogleLoginRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     # 1. Verify the google id token
@@ -268,6 +364,15 @@ def google_login(
     email_verified = google_info.get("email_verified", False)
 
     if not google_subject or not email or not email_verified:
+        if email:
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="google",
+                status="failed",
+                request=request,
+                failure_reason="Google account information is incomplete or unverified",
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Google account information is incomplete or unverified.",
@@ -278,29 +383,74 @@ def google_login(
     if user:
         # Verify that the Google email matches the linked account
         if user.email.strip().lower() != email:
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="google",
+                status="failed",
+                request=request,
+                user_id=user.id,
+                failure_reason="Google account information does not match",
+            )
             raise HTTPException(
                 status=status.HTTP_403_FORBIDDEN,
                 detail="Google account information doesn't match.",
             )
         if user.is_banned:
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="google",
+                status="failed",
+                request=request,
+                user_id=user.id,
+                failure_reason="Account is banned",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Your account has been banned. Please Contact support.",
             )
 
         if user.is_deleted or not user.is_active:
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="google",
+                status="failed",
+                request=request,
+                user_id=user.id,
+                failure_reason="Account is deleted" if user.is_deleted else "Account is inactive",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This account is inactive.",
             )
 
         if user.role != "customer":
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="google",
+                status="failed",
+                request=request,
+                user_id=user.id,
+                failure_reason="Google login is available only for customer accounts",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Google login is available only for customer accounts.",
             )
 
         if not user.customer or user.customer.is_deleted:
+            log_login_activity(
+                db=db,
+                email=email,
+                auth_method="google",
+                status="failed",
+                request=request,
+                user_id=user.id,
+                failure_reason="Customer profile not found or inactive",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Customer profile not found or inactive.",
@@ -310,15 +460,33 @@ def google_login(
         # 4. Check whether an account with this email already exists
         existing_user = db.query(User).filter(User.email == email).first()
 
-        if existing_user.is_banned:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Your account has been banned. Please contact support.",
-            )
-
         if existing_user:
+            if existing_user.is_banned:
+                log_login_activity(
+                    db=db,
+                    email=email,
+                    auth_method="google",
+                    status="failed",
+                    request=request,
+                    user_id=existing_user.id,
+                    failure_reason="Account is banned",
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Your account has been banned. Please contact support.",
+                )
+
             # Check whether the existing account is active
             if existing_user.is_deleted or not existing_user.is_active:
+                log_login_activity(
+                    db=db,
+                    email=email,
+                    auth_method="google",
+                    status="failed",
+                    request=request,
+                    user_id=existing_user.id,
+                    failure_reason="Account is deleted" if existing_user.is_deleted else "Account is inactive",
+                )
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="This account is inactive.",
@@ -326,12 +494,30 @@ def google_login(
 
             # Google login is only for customers
             if existing_user.role != "customer":
+                log_login_activity(
+                    db=db,
+                    email=email,
+                    auth_method="google",
+                    status="failed",
+                    request=request,
+                    user_id=existing_user.id,
+                    failure_reason="Google login is available only for customer accounts",
+                )
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Google login is available only for customer accounts.",
                 )
 
             if not existing_user.customer or existing_user.customer.is_deleted:
+                log_login_activity(
+                    db=db,
+                    email=email,
+                    auth_method="google",
+                    status="failed",
+                    request=request,
+                    user_id=existing_user.id,
+                    failure_reason="Customer profile not found or inactive",
+                )
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Customer profile not found or inactive.",
@@ -399,6 +585,15 @@ def google_login(
                 )
 
     # 6. Generate JWT access token
+    log_login_activity(
+        db=db,
+        email=email,
+        auth_method="google",
+        status="success",
+        request=request,
+        user_id=user.id,
+    )
+
     access_token = create_access_token(
         user_id=user.id,
         role=user.role,
@@ -707,6 +902,7 @@ def setup_super_admin_mfa(
 @router.post("/super-admin/mfa/verify-setup")
 def verify_super_admin_mfa_setup(
     data: SuperAdminMFASetupVerifyRequest,
+    request: Request,
     db: Session = Depends(get_db),
     challenge_data=Depends(get_super_admin_mfa_challenge),
 ):
@@ -743,6 +939,21 @@ def verify_super_admin_mfa_setup(
             challenge.is_used = True
 
         db.commit()
+        log_login_activity(
+            db=db,
+            email=current_admin.email,
+            auth_method="authenticator",
+            status="failed",
+            request=request,
+            super_admin_id=current_admin.id,
+            failure_reason="Invalid authenticator setup verification code",
+            is_suspicious=challenge.attempts >= 3,
+            suspicious_reason=(
+                "Repeated failed MFA setup verification attempts"
+                if challenge.attempts >= 3
+                else None
+            ),
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or already used authenticator verification code.",
@@ -753,6 +964,15 @@ def verify_super_admin_mfa_setup(
 
     db.commit()
     db.refresh(current_admin)
+
+    log_login_activity(
+        db=db,
+        email=current_admin.email,
+        auth_method="authenticator",
+        status="success",
+        request=request,
+        super_admin_id=current_admin.id,
+    )
 
     access_token = create_access_token(
         user_id=str(current_admin.id),
@@ -776,6 +996,7 @@ def verify_super_admin_mfa_setup(
 )
 def verify_super_admin_mfa(
     data: SuperAdminMFAVerifyRequest,
+    request: Request,
     db: Session = Depends(get_db),
     challenge_data=Depends(get_super_admin_mfa_challenge),
 ):
@@ -810,6 +1031,28 @@ def verify_super_admin_mfa(
 
         db.commit()
 
+        log_login_activity(
+            db=db,
+            email=current_admin.email,
+            auth_method="authenticator",
+            status="failed",
+            request=request,
+            super_admin_id=current_admin.id,
+            failure_reason="Invalid authenticator code",
+            is_suspicious=challenge.attempts >= 3,
+            suspicious_reason=(
+                "Repeated failed MFA verification attempts"
+                if challenge.attempts >= 3
+                else None
+            ),
+        )
+
+        if challenge.attempts >= 3:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incorrect MFA attempts. Please log in again.",
+            )
+
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or already used authenticator verification code.",
@@ -819,6 +1062,15 @@ def verify_super_admin_mfa(
     challenge.is_used = True
 
     db.commit()
+
+    log_login_activity(
+        db=db,
+        email=current_admin.email,
+        auth_method="authenticator",
+        status="success",
+        request=request,
+        super_admin_id=current_admin.id,
+    )
 
     access_token = create_access_token(
         user_id=str(current_admin.id),
@@ -830,6 +1082,112 @@ def verify_super_admin_mfa(
         token_type="bearer",
     )
 
+
+# Ban accounts route
+@router.post("/users/{user_id}/ban", response_model= AccountSecurityActionResponse,)
+def ban_user_account(
+    user_id: UUID,
+    data: AccountBanRequest,
+    db: Session = Depends(get_db),
+    current_admin=Depends(get_current_admin_or_super_admin),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found.",
+        )
+
+    if user.role not in ["customer", "admin"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account cannot be banned.",
+        )
+
+    if user.is_banned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account is already banned.",
+        )
+
+    reason = data.reason.strip()
+
+    if len(reason) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a valid reason for banning this account.",
+        )
+
+    user.is_banned = True
+    user.ban_reason = reason
+    user.banned_at = datetime.now(timezone.utc)
+    user.banned_by = current_admin.id
+
+    action = AccountSecurityAction(
+        target_user_id=user.id,
+        target_email=user.email,
+        target_role=user.role,
+        performed_by_super_admin_id=current_admin.id,
+        action_type="ban",
+        reason=reason,
+    )
+
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+
+    return action
+
+
+@router.post(
+    "/users/{user_id}/reinstate",
+    response_model=AccountSecurityActionResponse,
+)
+def reinstate_user_account(
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    current_admin=Depends(get_current_admin_or_super_admin),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User account not found.",
+        )
+
+    if user.role not in ["customer", "admin"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account cannot be reinstated.",
+        )
+
+    if not user.is_banned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account is not currently banned.",
+        )
+
+    user.is_banned = False
+    user.ban_reason = None
+    user.banned_at = None
+    user.banned_by = None
+
+    action = AccountSecurityAction(
+        target_user_id=user.id,
+        target_email=user.email,
+        target_role=user.role,
+        performed_by_super_admin_id=current_admin.id,
+        action_type="reinstate",
+        reason="Account reinstated",
+    )
+
+    db.add(action)
+    db.commit()
+    db.refresh(action)
+
+    return action
 
 # @router.post(
 #     "/super-admin/login",
@@ -886,3 +1244,5 @@ def verify_super_admin_mfa(
 #         available_methods=["authenticator"],
 #         setup_required=not super_admin.is_totp_enabled,
 #     )
+
+

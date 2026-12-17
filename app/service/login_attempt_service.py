@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from threading import Lock
+from hashlib import sha256
 
 # Temporary in-memory storage
 login_attempts = {}
@@ -11,7 +12,22 @@ LOCKOUT_INCREMENT_MINUTES = 15
 
 def get_attempt_key(email: str, request):
     ip_address = request.client.host if request.client else "unknown"
-    return f"{email.strip().lower()}:{ip_address}"
+
+    identifier = f"{email.strip().lower()}:{ip_address}"
+    hashed_identifier = sha256(identifier.encode()).hexdigest()
+
+    return f"login_attempts:{hashed_identifier}"
+
+def get_lockout_keys(email: str, request):
+    attempt_key = get_attempt_key(email, request)
+
+    identifier = attempt_key.replace("login_attempts:", "")
+
+    return (
+        attempt_key,
+        f"login_lockout_level:{identifier}",
+        f"login_lockout:{identifier}",
+    )
 
 
 def check_login_lockout(email: str, request):
@@ -54,7 +70,6 @@ def record_failed_login(email: str, request):
 
         if record["failed_attempts"] >= MAX_ATTEMPTS:
             record["lockout_level"] += 1
-
             lockout_minutes = (
                 LOCKOUT_INCREMENT_MINUTES * record["lockout_level"]
             )

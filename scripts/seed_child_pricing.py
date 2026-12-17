@@ -58,8 +58,6 @@ def seed_child_pricing():
                 )
 
         db.commit()
-        print("Child pricing configuration seeded successfully.")
-
     except Exception:
         db.rollback()
         raise

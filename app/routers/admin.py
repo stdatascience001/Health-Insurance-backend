@@ -309,15 +309,14 @@ def create_plan(
         )
 
 # Login activities
-@router.get("/login-activities",response_model=list[LoginActivityResponse],)
+@router.get("/login-activities", response_model=list[LoginActivityResponse])
 def get_login_activities(
     db: Session = Depends(get_db),
     current_super_admin: SuperAdmin = Depends(get_current_admin_or_super_admin),
 ):
     activities = (
         db.query(LoginActivity)
-        .order_by(desc(LoginActivity.created_at))   
-        .limit(100)
+        .order_by(desc(LoginActivity.created_at))
         .all()
     )
 
@@ -344,5 +343,6 @@ def get_login_activities(
             "suspicious_reason": activity.suspicious_reason,
             "created_at": activity.created_at,
         }
-        results.append(LoginActivityResponse(**activity_data))   #Here we are unpacking the dictionary: takes all dictionary keys and values and passes them individually into the schema.
-        return results
+        results.append(LoginActivityResponse(**activity_data))
+
+    return results

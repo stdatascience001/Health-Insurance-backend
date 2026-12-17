@@ -9,6 +9,8 @@ class Settings(BaseSettings):
 
     GOOGLE_CLIENT_ID: str
 
+    REDIS_URL: str = "redis://127.0.0.1:6379/0"
+
     #Microsoft Enter ID settings
     # MICROSOFT_ADMIN_EMAIL: str = ""
     # INITIAL_SUPER_ADMIN_ROLE: str = "super_admin"
