@@ -17,6 +17,7 @@ class CustomerResponse(BaseModel):
     full_name: str
     email: str
     phone: str | None
+    is_banned: bool | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

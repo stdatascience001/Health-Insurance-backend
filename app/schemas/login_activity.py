@@ -21,6 +21,7 @@ class LoginActivityResponse(BaseModel):
 
     is_suspicious: bool
     suspicious_reason: str | None
+    is_banned: bool | None = None
     created_at: datetime
 
     class Config:

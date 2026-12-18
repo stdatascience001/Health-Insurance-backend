@@ -63,7 +63,21 @@ def get_all_customers(
 ):
     customers = db.query(Customer).filter(Customer.is_deleted == False).all()
 
-    return customers
+    result = []
+    for customer in customers:
+        customer_dict = {
+            "id": customer.id,
+            "user_id": customer.user_id,
+            "full_name": customer.full_name,
+            "email": customer.email,
+            "phone": customer.phone,
+            "is_deleted": customer.is_deleted,
+            "is_banned": customer.user.is_banned if customer.user else False,
+            "created_at": customer.created_at,
+        }
+        result.append(customer_dict)
+
+    return result
 
 #Get the statstics of the customer
 @router.get("/{customer_id}/overview")
@@ -166,7 +180,16 @@ def get_customer_by_id(
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
 
-    return customer
+    return {
+        "id": customer.id,
+        "user_id": customer.user_id,
+        "full_name": customer.full_name,
+        "email": customer.email,
+        "phone": customer.phone,
+        "is_deleted": customer.is_deleted,
+        "is_banned": customer.user.is_banned if customer.user else False,
+        "created_at": customer.created_at,
+    }
 
 
 # For Update the customer API
@@ -221,7 +244,16 @@ def update_customer(
 
     return {
         "message": "Customer updated successfully.",
-        "customer": customer,
+        "customer": {
+            "id": customer.id,
+            "user_id": customer.user_id,
+            "full_name": customer.full_name,
+            "email": customer.email,
+            "phone": customer.phone,
+            "is_deleted": customer.is_deleted,
+            "is_banned": customer.user.is_banned if customer.user else False,
+            "created_at": customer.created_at,
+        },
     }
 
 
@@ -324,6 +356,13 @@ def get_login_activities(
 
     for activity in activities:
         device_info = get_device_info(activity.user_agent)
+        
+        # Get user ban status if user_id exists
+        is_banned = False
+        if activity.user_id:
+            user = db.query(User).filter(User.id == activity.user_id).first()
+            if user:
+                is_banned = user.is_banned
 
         activity_data = {
             "id": activity.id,
@@ -341,6 +380,7 @@ def get_login_activities(
             "device": device_info["device"],
             "is_suspicious": activity.is_suspicious,
             "suspicious_reason": activity.suspicious_reason,
+            "is_banned": is_banned,
             "created_at": activity.created_at,
         }
         results.append(LoginActivityResponse(**activity_data))
