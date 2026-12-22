@@ -11,6 +11,12 @@ class Settings(BaseSettings):
 
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
 
+    MINIO_ENDPOINT_URL: str = "http://localhost:9000"
+    MINIO_ACCESS_KEY: str
+    MINIO_SECRET_KEY: str
+    MINIO_BUCKET_NAME: str = "healthinsurance-documents"
+    MINIO_SECURE: bool = False
+
     #Microsoft Enter ID settings
     # MICROSOFT_ADMIN_EMAIL: str = ""
     # INITIAL_SUPER_ADMIN_ROLE: str = "super_admin"

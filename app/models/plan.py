@@ -37,3 +37,4 @@ class Plan(Base):
 
     family_config = relationship("PlanFamilyConfig", back_populates="plan",uselist=False, cascade="all, delete-orphan")
     eligible_relationships = relationship("PlanEligibleRelationship",back_populates="plan", cascade="all, delete-orphan")
+    illness_coverages = relationship("PlanIllnessCoverage", back_populates="plan", cascade="all, delete-orphan")

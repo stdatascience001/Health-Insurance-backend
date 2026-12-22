@@ -15,6 +15,13 @@ class PolicyMember(Base):
 
     application_dependent_id = Column(UUID(as_uuid=True),ForeignKey("application_dependents.id"),nullable=True)
 
+    application_family_member_id = Column(
+    UUID(as_uuid=True),
+    ForeignKey("application_family_members.id"),
+    nullable=True,
+    unique=True,
+    )
+
     full_name = Column(String(150), nullable=False)
     date_of_birth = Column(Date, nullable=False)
     gender = Column(String(20), nullable=False)
@@ -31,6 +38,8 @@ class PolicyMember(Base):
 
     policy = relationship("Policy", back_populates="members")
     application_dependent = relationship("ApplicationDependent")
+    application_family_member = relationship(
+    "ApplicationFamilyMember" )
 
     __table_args__ = (
         UniqueConstraint(

@@ -66,6 +66,15 @@ class PlanEligibleRelationshipCreate(BaseModel):
             raise ValueError("Max age must be greatar than or equal to minimum age.")
         return self
 
+class PlanIllnessCoverageCreate(BaseModel):
+    id: UUID | None = None
+    illness_name: str = Field(min_length=2, max_length=200)
+    category: str = Field(default="general", max_length=50)
+    is_covered: bool = True
+    coverage_limit: Decimal | None = None
+    waiting_period_months: int | None = Field(default=None, ge=0)
+    notes: str | None = None
+
 class PlanCreate(BaseModel):
     name: str = Field(min_length=3, max_length=100)
     description: str | None = None
@@ -85,6 +94,7 @@ class PlanCreate(BaseModel):
     eligible_relationships: list[PlanEligibleRelationshipCreate] = Field(
         default_factory=list
     )
+    illness_coverages: list[PlanIllnessCoverageCreate] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_plan(self):

@@ -1,4 +1,5 @@
 import uuid
+import stripe
 from uuid import UUID
 from datetime import date
 from dateutil.relativedelta import relativedelta
@@ -35,6 +36,8 @@ from app.service.policy_diseases import (
 from app.core.dependency import get_current_user, get_current_admin_or_super_admin
 from app.models.application_dependent import ApplicationDependent
 from app.models.application_family_member import ApplicationFamilyMember
+from app.models.payment import Payment
+from app.service.payment_service import create_checkout_session, create_paypal_checkout_order
 
 router = APIRouter(prefix="/applications", tags=["Insurance Applications"])
 
@@ -661,7 +664,9 @@ def get_application(
     return format_application(application)
 
 
-# for the admin approval and rejection of application....(DONE)
+# for the admin approval and rejection of application....
+
+# Admin approval and rejection of insurance applications
 @router.patch("/{application_id}/review")
 def review_application(
     application_id: UUID,
@@ -673,72 +678,64 @@ def review_application(
         db.query(InsuranceApplication)
         .options(
             joinedload(InsuranceApplication.diseases),
-            joinedload(InsuranceApplication.policy),
         )
         .filter(InsuranceApplication.id == application_id)
         .first()
     )
 
     if not application:
-        raise HTTPException(status_code=404, detail="Application not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Application not found.",
+        )
 
     if application.status != "pending":
         raise HTTPException(
-            status_code=400, detail="Only pending applications can be reviewed."
+            status_code=400,
+            detail="Only pending applications can be reviewed.",
         )
 
     if data.status == "rejected":
         application.status = "rejected"
         application.rejection_reason = (
-            data.rejection_reason.strip() if data.rejection_reason else None
+            data.rejection_reason.strip()
+            if data.rejection_reason
+            else None
         )
 
     else:
-        # Validate application duration before issuing policy
         if not application.duration_months:
             raise HTTPException(
                 status_code=400,
-                detail="Application duration is missing. Cannot issue policy.",
+                detail="Application duration is missing.",
             )
 
-        # Store disease records before transferring them
+        # Calculate disease premium using the original base premium.
         declared_diseases = list(application.diseases)
         disease_count = len(declared_diseases)
 
-        start_date = date.today()
-
-        policy = Policy(
-            policy_number=f"POL-{uuid.uuid4().hex[:10].upper()}",
-            application_id=application.id,
-            customer_id=application.customer_id,
-            plan_id=application.plan_id,
-            base_premium=application.primary_premium,
-            disease_premium=0,
-            premium_amount=application.premium_amount,
-            coverage_amount=application.coverage_amount,
-            start_date=start_date,
-            end_date=start_date + relativedelta(months=application.duration_months),
-        )
-
-        db.add(policy)
-        db.flush()
-
-        # Transfer disease records from application to policy
-        for disease_record in declared_diseases:
-            disease_record.policy = policy
-            disease_record.application = None
-
-        # Calculate disease premium
-        policy.disease_premium = calculate_disease_premium(
-            policy.base_premium,
+        disease_premium = calculate_disease_premium(
+            application.primary_premium,
             disease_count,
         )
 
-        # Calculate final policy premium
-        policy.premium_amount = calculate_policy_premium(policy)
+        # Calculate final payable premium.
+        base_premium = Decimal(str(application.primary_premium or 0))
+        child_premium = Decimal(str(application.child_premium or 0))
+
+        application.disease_premium = disease_premium
+
+        application.premium_amount = (
+            base_premium + child_premium + disease_premium
+        ).quantize(Decimal("0.01"))
 
         application.status = "approved"
         application.rejection_reason = None
+
+        # IMPORTANT:
+        # Do not create a Policy here.
+        # Do not transfer disease records here.
+        # Policy creation will happen after verified Stripe payment.
 
     db.commit()
     db.refresh(application)
@@ -747,3 +744,145 @@ def review_application(
         "message": f"Application {data.status} successfully.",
         "application": format_application(application),
     }
+
+
+@router.post("/{application_id}/pay")
+def pay_application(
+    application_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        # 1. Get the logged-in customer's profile
+        customer = (
+            db.query(Customer)
+            .filter(Customer.user_id == current_user.id)
+            .first()
+        )
+
+        if not customer:
+            raise HTTPException(
+                status_code=404,
+                detail="Customer profile not found.",
+            )
+
+        # 2. Fetch the application belonging to this customer
+        application = (
+            db.query(InsuranceApplication)
+            .filter(
+                InsuranceApplication.id == application_id,
+                InsuranceApplication.customer_id == customer.id,
+            )
+            .first()
+        )
+
+        if not application:
+            raise HTTPException(
+                status_code=404,
+                detail="Application not found.",
+            )
+
+        # 3. Check application approval
+        if application.status != "approved":
+            raise HTTPException(
+                status_code=400,
+                detail="Payment is available only for approved applications.",
+            )
+
+        # 4. Create Stripe Checkout Session
+        checkout_url = create_checkout_session(
+            db=db,
+            application=application,
+            customer_id=customer.id,
+        )
+
+        # 5. Return Checkout URL
+        return {
+            "message": "Checkout session created successfully.",
+            "checkout_url": checkout_url,
+        }
+
+    except HTTPException:
+        raise
+
+    except stripe.StripeError as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail=f"Stripe payment error: {str(e)}",
+        )
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to initiate payment.",
+        )
+
+#For the paypal intergation 
+@router.post("/{application_id}/pay/paypal")
+async def pay_application_with_paypal(
+    application_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        # 1. Get the logged-in customer's profile
+        customer = (
+            db.query(Customer)
+            .filter(Customer.user_id == current_user.id)
+            .first()
+        )
+
+        if not customer:
+            raise HTTPException(
+                status_code=404,
+                detail="Customer profile not found.",
+            )
+
+        # 2. Fetch the application belonging to this customer
+        application = (
+            db.query(InsuranceApplication)
+            .filter(
+                InsuranceApplication.id == application_id,
+                InsuranceApplication.customer_id == customer.id,
+            )
+            .first()
+        )
+
+        if not application:
+            raise HTTPException(
+                status_code=404,
+                detail="Application not found.",
+            )
+
+        # 3. Check application approval
+        if application.status != "approved":
+            raise HTTPException(
+                status_code=400,
+                detail="Payment is available only for approved applications.",
+            )
+
+        # 4. Create PayPal checkout order
+        approval_url = await create_paypal_checkout_order(
+            db=db,
+            application=application,
+            customer_id=customer.id,
+        )
+
+        # 5. Return PayPal approval URL
+        return {
+            "message": "PayPal order created successfully.",
+            "checkout_url": approval_url,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        db.rollback()
+        print("PayPal order creation error:", repr(e))
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to initiate PayPal payment.",
+        )

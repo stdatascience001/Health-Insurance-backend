@@ -11,6 +11,7 @@ from app.models.plan_condition import PlanCondition
 from app.models.plan_pricing_rule import PlanPricingRule
 from app.models.plan_family_config import PlanFamilyConfig
 from app.models.plan_eligible_relationship import PlanEligibleRelationship
+from app.models.plan_illness_coverage import PlanIllnessCoverage
 from app.core.dependency import get_current_admin_or_super_admin
 
 
@@ -67,6 +68,19 @@ def create_plan(
                 max_age=relationship_data.max_age
             )
             db.add(eligible_relationship)
+
+        # Create illness coverages
+        for illness_data in data.illness_coverages:
+            illness_coverage = PlanIllnessCoverage(
+                plan_id=new_plan.id,
+                illness_name=illness_data.illness_name,
+                category=illness_data.category,
+                is_covered=illness_data.is_covered,
+                coverage_limit=illness_data.coverage_limit,
+                waiting_period_months=illness_data.waiting_period_months,
+                notes=illness_data.notes
+            )
+            db.add(illness_coverage)
 
         # 2. Create pricing rules
         for rule in data.pricing_rules:
@@ -175,7 +189,8 @@ def get_available_plans(request: Request, db: Session = Depends(get_db)):
             joinedload(Plan.benefits),
             joinedload(Plan.conditions),
             joinedload(Plan.family_config),
-            joinedload(Plan.eligible_relationships)
+            joinedload(Plan.eligible_relationships),
+            joinedload(Plan.illness_coverages)
         )
         .filter(Plan.is_active == True)
         .all()
@@ -199,7 +214,8 @@ def update_plan_status(
         joinedload(Plan.benefits),
         joinedload(Plan.conditions),
         joinedload(Plan.family_config),
-        joinedload(Plan.eligible_relationships))
+        joinedload(Plan.eligible_relationships),
+        joinedload(Plan.illness_coverages))
         .filter(Plan.id == plan_id)
         .first()
     )
@@ -239,7 +255,8 @@ def get_plan_by_id(
             joinedload(Plan.benefits),
             joinedload(Plan.conditions),
             joinedload(Plan.family_config),
-            joinedload(Plan.eligible_relationships)
+            joinedload(Plan.eligible_relationships),
+            joinedload(Plan.illness_coverages)
         )
         .filter(Plan.id == plan_id)
         .first()
@@ -269,6 +286,7 @@ def update_plan(
             joinedload(Plan.pricing_rules),
             joinedload(Plan.benefits),
             joinedload(Plan.conditions),
+            joinedload(Plan.illness_coverages),
         )
         .filter(Plan.id == plan_id)
         .first()
@@ -447,6 +465,41 @@ def update_plan(
             updated_conditions.append(condition)
 
         plan.conditions = updated_conditions
+
+        # 5. Update illness coverages
+        existing_illnesses = {
+            illness.id: illness for illness in plan.illness_coverages
+        }
+
+        updated_illnesses = []
+        seen_illness_ids = set()
+
+        for item in data.illness_coverages:
+            if item.id:
+                illness = existing_illnesses.get(item.id)
+
+                if not illness or item.id in seen_illness_ids:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Invalid or duplicate illness coverage ID."
+                    )
+
+                seen_illness_ids.add(item.id)
+
+            else:
+                illness = PlanIllnessCoverage()
+                db.add(illness)
+
+            illness.illness_name = item.illness_name
+            illness.category = item.category
+            illness.is_covered = item.is_covered
+            illness.coverage_limit = item.coverage_limit
+            illness.waiting_period_months = item.waiting_period_months
+            illness.notes = item.notes
+
+            updated_illnesses.append(illness)
+
+        plan.illness_coverages = updated_illnesses
 
         db.commit()
         db.refresh(plan)

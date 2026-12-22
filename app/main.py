@@ -14,6 +14,9 @@ from app.routers import super_admin
 from app.models.policy_cancellation import PolicyCancellationRequest
 from app.routers import child_pricing
 from app.routers import disease
+from app.routers import stripe_test
+from app.routers import payment
+from app.routers import paypal_test_endpoint
 
 app = FastAPI(
     title="Health Care Insurance API",
@@ -45,7 +48,13 @@ app.include_router(policy_router)
 app.include_router(contact_inquiries.router)
 app.include_router(child_pricing.router)
 app.include_router(disease.router)
-
+app.include_router(
+    stripe_test.router,
+    prefix="/api/stripe",
+    tags=["Stripe Test"]
+)
+app.include_router(payment.router)
+app.include_router(paypal_test_endpoint.router)
 
 @app.get("/")
 def root():

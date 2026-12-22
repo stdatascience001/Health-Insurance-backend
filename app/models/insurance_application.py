@@ -51,6 +51,7 @@ class InsuranceApplication(Base):
     # Plan details at the time of application
     primary_premium = Column(Numeric(10, 2), nullable=False, default=0)
     child_premium = Column(Numeric(10, 2), nullable=False, default=0)
+    disease_premium = Column(Numeric(10,2), nullable=False, default=0)
     premium_amount = Column(Numeric(10, 2), nullable=False)
     coverage_amount = Column(Numeric(12, 2), nullable=False)
 
