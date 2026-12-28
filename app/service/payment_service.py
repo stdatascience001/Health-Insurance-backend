@@ -7,9 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.core.stripe_config import STRIPE_SECRET_KEY
 from app.models.payment import Payment
-from sqlalchemy import text
 
-from app.service.paypal_service import create_paypal_order, get_paypal_order
+from app.service.paypal_service import (
+    create_paypal_order,
+    get_paypal_order,
+    get_paypal_approval_url,
+)
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 
@@ -92,13 +95,12 @@ def create_checkout_session(
         db.commit()
         db.refresh(payment)
 
-        db.refresh(payment)
-
         return session.url
 
     except Exception:
         db.rollback()
         raise
+
 
 async def create_paypal_checkout_order(
     db: Session,
@@ -118,9 +120,7 @@ async def create_paypal_checkout_order(
         raise ValueError("Invalid payment amount.")
 
     # Read the temporary INR-to-USD conversion rate.
-    conversion_rate = Decimal(
-        os.getenv("PAYPAL_INR_TO_USD_RATE", "0")
-    )
+    conversion_rate = Decimal(os.getenv("PAYPAL_INR_TO_USD_RATE", "0"))
 
     if conversion_rate <= 0:
         raise ValueError("Invalid PayPal INR-to-USD conversion rate.")
@@ -145,37 +145,49 @@ async def create_paypal_checkout_order(
         )
         .first()
     )
-
     if payment and payment.paypal_order_id:
-        # Reuse only an order created with the current USD amount.
-        if (
-            payment.currency != "USD"
-            or Decimal(str(payment.amount)) != usd_amount
-        ):
+        if payment.currency != "USD" or Decimal(str(payment.amount)) != usd_amount:
             raise ValueError(
                 "Existing PayPal order has a different amount or currency. "
                 "Please resolve the previous payment first."
             )
 
-        order = await get_paypal_order(payment.paypal_order_id)
+        try:
+            order = await get_paypal_order(payment.paypal_order_id)
+            order_status = order.get("status")
 
-        if order.get("status") == "CREATED":
-            approval_url = next(
-                (
-                    link["href"]
-                    for link in order.get("links", [])
-                    if link.get("rel") in ("approve", "payer-action")
-                ),
-                None,
-            )
+            if order_status in ("CREATED", "PAYER_ACTION_REQUIRED"):
+                approval_url = get_paypal_approval_url(order)
 
-            if approval_url:
+                if not approval_url:
+                    raise ValueError("Paypal approval URL not found.")
                 return approval_url
 
-        raise ValueError(
-            "Existing PayPal order cannot be reused. "
-            "Please resolve the previous payment before retrying."
-        )
+            # Payment is already completed.
+            elif order_status == "COMPLETED":
+                raise ValueError("This PayPal payment has already been completed.")
+
+            # Customer has approved payment.
+            elif order_status == "APPROVED":
+                raise ValueError(
+                    "PayPal payment is already approved. "
+                    "Please complete the existing capture workflow."
+                )
+
+            # Previous order was voided.
+            elif order_status == "VOIDED":
+                payment.paypal_order_id = None
+                db.flush()
+            else:
+                raise ValueError(
+                    f"Existing PayPal order has unsupported status: " f"{order_status}"
+                )
+
+        except Exception as e:
+            if not hasattr(e, "response") or e.response.status_code != 404:
+                raise
+            payment.paypal_order_id = None
+            db.flush()
 
     if not payment:
         payment = Payment(

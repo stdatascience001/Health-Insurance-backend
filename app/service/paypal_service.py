@@ -14,7 +14,6 @@ PAYPAL_BASE_URL = os.getenv(
     "https://api-m.sandbox.paypal.com"
 )
 
-
 async def get_paypal_access_token():
 
     if not PAYPAL_CLIENT_ID or not PAYPAL_CLIENT_SECRET:
@@ -59,6 +58,19 @@ async def create_paypal_order(
 
     payload = {
         "intent": "CAPTURE",
+
+        "payment_source": {
+            "paypal": {
+                "experience_context": {
+                    "brand_name": "HealthInsurance",
+                    "landing_page": "LOGIN",
+                    "user_action": "PAY_NOW",
+                    "return_url": os.getenv("PAYPAL_RETURN_URL"),
+                    "cancel_url": os.getenv("PAYPAL_CANCEL_URL")
+                }
+            }
+        },
+
         "purchase_units": [
             {
                 "reference_id": transaction_number,
@@ -86,14 +98,8 @@ async def create_paypal_order(
         )
 
         if response.is_error:
-            print("PayPal response:", response.status_code)
-            print("PayPal error details:", response.text)
-
-        response.raise_for_status()
-
+            response.raise_for_status()
         return response.json()
-
-
 
 async def get_paypal_order(order_id: str):
     access_token = await get_paypal_access_token()
@@ -111,6 +117,21 @@ async def get_paypal_order(order_id: str):
 
         response.raise_for_status()
         return response.json()
+
+def get_paypal_approval_url(order: dict):
+
+    links = order.get("links", [])
+
+    approval_url = next(
+        (
+            link.get("href")
+            for link in links
+            if link.get("rel") in ["payer-action", "approve"]
+        ),
+        None
+    )
+
+    return approval_url
 
 
 async def capture_paypal_order(order_id: str):

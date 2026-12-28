@@ -212,8 +212,6 @@ async def stripe_webhook(
 
     metadata = session_data.get("metadata") or {}
     payment_id = metadata.get("payment_id")
-    print("WEBHOOK METADATA:", metadata)
-    print("WEBHOOK PAYMENT ID:", payment_id)
 
     if not payment_id:
         raise HTTPException(

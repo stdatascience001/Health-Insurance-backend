@@ -881,7 +881,6 @@ async def pay_application_with_paypal(
 
     except Exception as e:
         db.rollback()
-        print("PayPal order creation error:", repr(e))
         raise HTTPException(
             status_code=502,
             detail="Unable to initiate PayPal payment.",
